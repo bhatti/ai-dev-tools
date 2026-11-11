@@ -95,9 +95,11 @@ Set by the `ai-*-pr-audit` job YAMLs; most are overridden per run by Slack flags
 | `PR_AUDIT_FOCUS` | `all` | Specialists to run (`--focus`) |
 | `PR_AUDIT_DRY_RUN` | empty | `1` = produce every report, create no PR (`--dry-run`) |
 | `PR_AUDIT_REVIEWERS` | empty | Reviewers to learn from (`--reviewers a,b`); names resolve to people first |
-| `PR_AUDIT_CONTEXT_CHARS` | 250000 (400000 with reviewers) | Character budget of PR data given to the model |
+| `PR_AUDIT_CONTEXT_CHARS` | 250000 (400000 with reviewers) | Character budget of PR data given to the gap audit; PRs that do not fit at ~2500 chars each are listed as one-line rows, never cut off mid-section |
 | `PR_AUDIT_CHANGELOG` | on | `0` skips the "Changelog & Blast Radius" section (`--no-changelog`) |
-| `PR_AUDIT_DIFF_PRS` | `25` | Risky PRs whose diff is read for breaking-change signals (`--breaking-diffs`; `0` = paths only) |
+| `PR_AUDIT_DIFF_PRS` | `60` | Riskiest PRs whose diff is read for breaking-change signals (`--breaking-diffs`; `0` = paths only) |
+| `MAX_TURNS_LEARNINGS`, `MAX_TURNS_CHANGELOG` | `10`, `15` | Turn budgets of the review-learnings runs (one per block of comments) and of the changelog run |
+| `JIRA_TEAM_FIELD` | `Eng Scrum Team` | Jira field naming the team of an issue; a PR's team is the team of the issue it links to, else its author's, else its code owners |
 | `SLACK_USER_TAG` | empty | E-mail of the Slack user; a bare `--team` means this person's default Jira team |
 | `PR_AUDIT_FILTER`, `PR_AUDIT_GH_MILESTONE` | empty | Explicit scope flags (`--filter`, `--milestone`) |
 | `PR_AUDIT_TEAM_MEMBERS`, `JIRA_SPACE`, `JIRA_BOARDS` | cleared | Set by the audit itself from `--team a,b`, `--team Name` and `--board` |

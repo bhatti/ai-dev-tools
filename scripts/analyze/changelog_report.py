@@ -17,6 +17,7 @@ import json
 import re
 from pathlib import Path
 
+from scripts.analyze.breaking_changes import TEST_HINTS, WHAT_BROKE
 from scripts.common.report_bundle import md_cell
 from scripts.common.report_renderer import write_markdown_report
 
@@ -32,76 +33,7 @@ _PREFIX_TYPE = {"feat": "feature", "feature": "feature", "add": "feature", "fix"
 _MAINTENANCE = re.compile(r"(?i)\b(bump|dependabot|renovate|dependenc|lockfile|typo|flaky|fix(?:es)? tests?|update tests?|add tests?)\b")
 _FIXISH = re.compile(r"(?i)^\s*(?:fix|fixes|fixed|hotfix|bugfix|resolve[sd]?|correct)\b|\b(bug|regression|crash|npe|leak)\b")
 _SECURITY = re.compile(r"(?i)\b(cve-\d|vulnerab|security|xss|csrf|injection|authz|rbac|secret)\b")
-_TEST_HINTS = {
-    "field_removed": "Consumer contract tests against the new schema (buf breaking / protobuf compatibility check); confirm no client still reads the field",
-    "field_renamed": "Consumer contract tests; keep the old name as a deprecated alias until clients migrate",
-    "field_renumbered": "Wire-compatibility test: decode payloads produced by the previous release",
-    "field_type_changed": "Wire-compatibility test with payloads from the previous release; check every consumer parses the new type",
-    "enum_value_removed": "Exhaustive-switch tests in every consumer and a test that stored/persisted values of the removed member still load",
-    "enum_value_changed": "Persisted-value and wire-format tests: stored data and clients must still map the old value",
-    "rpc_removed": "Contract tests for every caller of the removed rpc; confirm callers were migrated first",
-    "type_removed": "Build all consumers against the new contract; contract tests for each",
-    "endpoint_removed": "Contract tests (oasdiff / OpenAPI diff) and traffic check that the endpoint has no remaining callers",
-    "route_removed": "Contract tests and access-log check that the route has no remaining callers; keep a redirect or deprecation period",
-    "route_method_changed": "Contract tests for every caller; verify clients using the old method get a clear error",
-    "required_added": "Consumer contract tests: requests without the new required property must still be accepted or fail clearly",
-    "schema_field_removed": "Consumer contract tests (oasdiff / JSON schema compatibility) for readers of the removed property",
-    "type_changed": "Consumer contract tests with payloads using the old type",
-    "status_code_changed": "Client tests for error handling: callers that branch on the old status code",
-    "required_param_added": "Compile and run every caller of the changed function; add a default or a compatibility overload",
-    "param_removed": "Compile and run every caller of the changed function",
-    "public_symbol_removed": "Build all dependents; search for remaining usages before removing",
-    "db_drop": "Expand/contract migration rehearsal on a copy of production data; confirm nothing reads the dropped object and a rollback exists",
-    "db_rename": "Expand/contract rehearsal: old and new application versions must both run against the schema during rollout",
-    "db_type_changed": "Migration rehearsal on production-sized data (locks, rewrite time) and a compatibility test for old readers",
-    "db_not_null_no_default": "Rehearse on production-sized data; old application versions that omit the column will fail inserts",
-    "db_not_null_added": "Check existing rows and old writers before enforcing NOT NULL; rehearse on production-sized data",
-    "db_constraint_added": "Validate existing data against the new constraint and test writers that may violate it",
-    "default_changed": "Canary or staged rollout with metrics: behaviour changes for everyone relying on the old default, limit or timeout",
-    "declared_breaking": "Read the migration notes; run consumer regression suites against this change before release",
-    "contract_changed": "Contract diff (oasdiff / buf breaking) between the previous and this release",
-    "migration_changed": "Migration rehearsal on a production-sized copy; confirm rollback",
-    "config_changed": "Review changed defaults/keys; canary the rollout",
-    "api_changed": "Contract tests for the changed endpoints' consumers",
-    "enum_or_model_changed": "Serialization round-trip and exhaustive-switch tests in consumers",
-    "deprecation": "Track callers of the deprecated API and set a removal date",
-}
 
-_WHAT = {
-    "field_removed": "A field was removed from the contract ({e}); clients that still read it break",
-    "field_renamed": "A field was renamed ({e}); clients using the old name break",
-    "field_renumbered": "A wire field number changed ({e}); payloads from the previous release decode wrongly",
-    "field_type_changed": "A field changed type ({e}); clients parsing the old type break",
-    "enum_value_removed": "An enum value was removed ({e}); stored or sent values of it no longer map",
-    "enum_value_changed": "An enum value changed ({e}); persisted and wire values no longer match",
-    "rpc_removed": "An RPC was removed ({e}); callers fail",
-    "type_removed": "A type was removed from the contract ({e}); consumers no longer build",
-    "endpoint_removed": "An endpoint was removed ({e}); callers get errors",
-    "route_removed": "A route was removed ({e}); callers get errors",
-    "route_method_changed": "A route changed its HTTP method ({e}); callers using the old method fail",
-    "required_added": "New required input ({e}); existing requests or configs without it are rejected",
-    "schema_field_removed": "A schema property was removed ({e}); readers of it break",
-    "type_changed": "A schema type changed ({e}); producers or consumers of the old type break",
-    "status_code_changed": "An HTTP status code changed ({e}); clients branching on the old code misbehave",
-    "required_param_added": "A function gained a required parameter ({e}); existing callers no longer compile or run",
-    "param_removed": "A function parameter was removed ({e}); existing callers break",
-    "public_symbol_removed": "A public symbol was removed ({e}); dependents no longer build",
-    "db_drop": "A database object is dropped ({e}); anything reading it fails and the data is gone",
-    "db_rename": "A database column or table was renamed ({e}); the previous release cannot run against the new schema",
-    "db_type_changed": "A database column changed type ({e}); old readers and writers may fail, the migration can lock or rewrite the table",
-    "db_not_null_no_default": "A NOT NULL column without a default was added ({e}); older writers that omit it fail",
-    "db_not_null_added": "NOT NULL was enforced ({e}); rows or writers with nulls fail",
-    "db_constraint_added": "A database constraint was added ({e}); existing data or writers may violate it",
-    "default_changed": "A default, limit or timeout changed ({e}); behaviour changes for everyone relying on the old value",
-    "declared_breaking": "The PR declares a breaking change ({e})",
-    "contract_changed": "A contract file changed ({e}); not yet checked for compatibility",
-    "migration_changed": "A migration changed ({e}); rollout and rollback need a rehearsal",
-    "config_changed": "Configuration keys or defaults changed ({e})",
-    "api_changed": "API handlers changed ({e}); not yet checked for compatibility",
-    "enum_or_model_changed": "A model or enum changed ({e}); serialization and switches may break",
-    "deprecation": "Something is deprecated ({e}); callers must migrate before removal",
-    "semantic": "Behaviour changed while the contract stayed the same ({e})",
-}
 
 
 def _ints(v) -> list[int]:
@@ -137,7 +69,9 @@ def _coerce(data) -> dict | None:
                  "summary": str(b.get("summary") or "").strip(), "evidence": str(b.get("evidence") or ""), "consumers": _strs(b.get("consumers")),
                  "migration": str(b.get("migration") or "")} for b in data.get("breaking") or [] if isinstance(b, dict)]
     tests = [{"team": str(t["team"]), "what": str(t["what"])} for t in data.get("tests") or [] if isinstance(t, dict) and t.get("team") and t.get("what")]
-    return {"themes": themes, "breaking": breaking, "tests": tests}
+    impact = [{"pr": (_ints(i.get("pr")) or [0])[0], "functionality": str(i.get("functionality") or "").strip(), "apis": _strs(i.get("apis")),
+               "depends_on": _strs(i.get("depends_on")), "tests": _strs(i.get("tests"))} for i in data.get("impact") or [] if isinstance(i, dict)]
+    return {"themes": themes, "breaking": breaking, "tests": tests, "impact": [i for i in impact if i["pr"]]}
 
 
 def load_model(reports_dir: Path) -> dict | None:
@@ -174,7 +108,7 @@ def _pr(n: int, url: str = "") -> str:
 def what_broke(kind: str, evidence: str, file: str = "") -> str:
     """One plain-language sentence for a breaking-change signal."""
     e = " ".join(evidence.split()) or file.rsplit("/", 1)[-1]   # escaping happens once, where the sentence is rendered
-    return _WHAT.get(kind, "Possible incompatible change ({e})").format(e=e[:110])
+    return WHAT_BROKE.get(kind, "Possible incompatible change ({e})").format(e=e[:110])
 
 
 def _breaking_rows(facts: dict, model: dict | None) -> list[dict]:
@@ -207,7 +141,7 @@ def _breaking_rows(facts: dict, model: dict | None) -> list[dict]:
         ev = "; ".join(g["evidence"][:4]) + (f" (+{len(g['evidence']) - 4} more)" if len(g["evidence"]) > 4 else "")
         out.append({"pr": g["pr"], "title": r["title"], "url": r["url"], "confidence": g["confidence"], "kind": g["kind"], "file": g["file"],
                     "what": g["summary"] or what_broke(g["kind"], ev, g["file"]), "evidence": ev, "consumers": g["consumers"], "teams": r["teams"][:2],
-                    "migration": g["migration"] or _TEST_HINTS.get(g["kind"], "")})
+                    "migration": g["migration"] or TEST_HINTS.get(g["kind"], "")})
     out.sort(key=lambda b: (_CONF.index(b["confidence"]), -b["pr"]))
     return out
 
@@ -246,30 +180,102 @@ def _themes(facts: dict, model: dict | None) -> tuple[list[dict], list[dict]]:
     return themes, maintenance
 
 
+def _risk_rows(facts: dict, model: dict | None, items: dict[int, dict], breaking: list[dict]) -> list[dict]:
+    """The high- and medium-risk PRs, riskiest first, each with what is changing, what it touches, what may break, who depends on it and what to test."""
+    by_impact = {i["pr"]: i for i in (model or {}).get("impact", [])}
+    broke: dict[int, list[str]] = {}
+    for b in breaking:
+        broke.setdefault(b["pr"], []).append(b["what"])
+    rows = []
+    for r in facts["prs"]:
+        if r["blast"]["level"] == "low":
+            continue
+        m = by_impact.get(r["number"], {})
+        depends = m.get("depends_on") or [f"{c['team']} ({c['symbol']})" for c in r["consumers"]]
+        tests = [t["what"] for t in r["tests"]] + [t for t in m.get("tests", []) if t not in {x["what"] for x in r["tests"]}]
+        rows.append({"pr": r["number"], "title": r["title"], "url": r["url"], "team": r["team"], "team_source": r["team_source"], "level": r["blast"]["level"],
+                     "score": r["blast"].get("score", 0), "reasons": r["blast"]["reasons"][:5],
+                     "functionality": m.get("functionality") or (items.get(r["number"]) or {}).get("summary") or plain_title(r["title"]),
+                     "apis": m.get("apis") or r["surface"][:6], "depends_on": list(dict.fromkeys(depends))[:6], "breaking": broke.get(r["number"], []), "tests": tests[:5]})
+    rows.sort(key=lambda x: (-_BLAST.index(x["level"]), -x["score"], -x["pr"]))
+    return rows
+
+
 def merge(facts: dict, model: dict | None) -> dict:
     model = _coerce(model) if model is not None else None
     themes, maintenance = _themes(facts, model)
     breaking = _breaking_rows(facts, model)
     summaries = {i["pr"]: i for t in themes for i in t["items"]}
+    risky = {b["pr"] for b in breaking if b["confidence"] in ("high", "medium")}
+    for i in summaries.values():
+        i["breaking"] = i["pr"] in risky
+    risk = _risk_rows(facts, model, summaries, breaking)
     chores = {m["pr"] for m in maintenance}
     summaries.update({m["pr"]: {"summary": plain_title(m["title"])} for m in maintenance})
+    types: dict[str, dict[str, int]] = {}
+    for r in facts["prs"]:
+        t = summaries.get(r["number"], {}).get("type") or classify_change(r["title"], r.get("labels"))
+        d = types.setdefault(r["team"], {})
+        d[t] = d.get(t, 0) + 1
     teams = {}
     for t, st in facts["teams"].items():   # a team's notable changes: real changes before chores, then by blast radius
-        owned = sorted((r for r in facts["prs"] if r["teams"][:1] == [t] and r["number"] in summaries),
+        owned = sorted((r for r in facts["prs"] if r["team"] == t and r["number"] in summaries),
                        key=lambda r: (r["number"] in chores, -_BLAST.index(r["blast"]["level"]), -r["number"]))
-        teams[t] = {**st, "changes": [{"pr": r["number"], "url": r["url"], "summary": summaries[r["number"]]["summary"], "blast": r["blast"]["level"]} for r in owned[:3]]}
-    tests = list(model["tests"]) if model else []
+        teams[t] = {**st, "types": types.get(t, {}), "affected_by_others": (facts.get("consumed") or {}).get(t, 0),
+                    "changes": [{"pr": r["number"], "url": r["url"], "summary": summaries[r["number"]]["summary"], "blast": r["blast"]["level"]} for r in owned[:3]]}
+    tests: dict[tuple[str, str], list[int]] = {}
+    for t in (model or {}).get("tests", []):
+        tests.setdefault((t["team"], t["what"]), [])
+    for row in risk:
+        for r in (x for x in facts["prs"] if x["number"] == row["pr"]):
+            for t in r["tests"]:
+                tests.setdefault((t["team"], t["what"]), []).append(r["number"])
     for b in breaking:
         for team in b["consumers"] or b["teams"]:
-            test = {"team": team, "what": _TEST_HINTS.get(b["kind"], ""), "pr": b["pr"]}
-            if test["what"] and not any(x["team"] == team and x["what"] == test["what"] for x in tests):
-                tests.append(test)
-    changes = sum(len(t["items"]) for t in themes)
-    return {"mode": "model" if model is not None else "facts", "themes": themes, "maintenance": maintenance, "breaking_changes": breaking, "teams": teams,
-            "tests": tests[:40], "meta": facts["meta"],
-            "summary": {"changes": changes, "themes": len(themes), "maintenance": len(maintenance), "teams": len(teams),
+            if b["migration"]:
+                tests.setdefault((team, b["migration"]), []).append(b["pr"])
+    levels = [r["blast"]["level"] for r in facts["prs"]]
+    return {"mode": "model" if model is not None else "facts", "themes": themes, "maintenance": maintenance, "breaking_changes": breaking, "risk": risk, "teams": teams,
+            "downstream": dict(sorted((facts.get("consumed") or {}).items(), key=lambda kv: -kv[1])),
+            "tests": [{"team": t, "what": w, "prs": sorted(set(p))} for (t, w), p in sorted(tests.items())][:60], "meta": facts["meta"],
+            "summary": {"changes": sum(len(t["items"]) for t in themes), "themes": len(themes), "maintenance": len(maintenance), "teams": len(teams),
+                        "high": levels.count("high"), "medium": levels.count("medium"), "low": levels.count("low"),
                         "breaking_high": sum(b["confidence"] == "high" for b in breaking), "breaking_medium": sum(b["confidence"] == "medium" for b in breaking),
                         "candidates_low": sum(1 for r in facts["prs"] for s in r["signals"] if s["confidence"] == "low")}}
+
+
+def _badges(level: str, breaking: bool) -> str:
+    return "".join(f" · **{x}**" for x in ((level.upper() + " RISK",) if level in ("high", "medium") else ()) + (("BREAKING",) if breaking else ()))
+
+
+def _list(items: list[str], limit: int = 4) -> str:
+    return "; ".join(md_cell(x)[:90] for x in items[:limit]) + (f" (+{len(items) - limit} more)" if len(items) > limit else "")
+
+
+def _risk_table(out: dict) -> list[str]:
+    s = out["summary"]
+    lines = ["### High-risk changes", "",
+             f"*{s['high']} high and {s['medium']} medium risk of {s['high'] + s['medium'] + s['low']} PRs. Risk comes from evidence (sensitive areas, migrations, breaking signals, "
+             "consumers, source size without tests, thin review), not from size alone.*", ""]
+    if not out["risk"]:
+        return lines + ["None: no PR reached medium risk.", ""]
+    lines += ["| Risk | PR | Team | What is changing | Touches | May break | Depends on / test with |", "| --- | --- | --- | --- | --- | --- | --- |"]
+    for r in out["risk"][:60]:
+        lines.append(f"| {r['level']} | {_pr(r['pr'], r['url'])} {md_cell(plain_title(r['title']))[:50]} | {md_cell(r['team'] or '?')} | {md_cell(r['functionality'])[:140]} | "
+                     f"{_list(r['apis'], 3)} | {_list(r['breaking'], 2) or 'none found'} | {_list(r['depends_on'], 3) or 'no other team found'} |")
+    if len(out["risk"]) > 60:
+        lines.append(f"| | | | {len(out['risk']) - 60} more medium-risk PRs are in `changelog.json` | | | |")
+    lines += ["", "#### Details of the highest-risk PRs", ""]
+    for r in [x for x in out["risk"] if x["level"] == "high"][:30]:
+        lines += [f"**{_pr(r['pr'], r['url'])} {md_cell(plain_title(r['title']))[:90]}** · {md_cell(r['team'] or '?')}" + _badges(r["level"], bool(r["breaking"])),
+                  f"- Changing: {md_cell(r['functionality'])}",
+                  f"- Why {r['level']}: {_list(r['reasons'], 5)}"]
+        lines += [f"- Touches: {_list(r['apis'], 6)}"] if r["apis"] else []
+        lines += [f"- May break: {_list(r['breaking'], 3)}"] if r["breaking"] else []
+        lines += [f"- Depends on: {_list(r['depends_on'], 6)}"] if r["depends_on"] else []
+        lines += [f"- Test: {_list(r['tests'], 4)}"] if r["tests"] else []
+        lines.append("")
+    return lines
 
 
 def _changelog_md(out: dict, heading: str) -> str:
@@ -278,12 +284,13 @@ def _changelog_md(out: dict, heading: str) -> str:
              + f" across {m['prs']} PRs.*", ""]
     if not out["themes"] and not out["maintenance"]:
         return "\n".join(lines + ["No merged PRs in this audit.", ""])
+    lines += _risk_table(out) + ["### Changes", ""]
     for t in out["themes"]:
         lines += [f"#### {md_cell(t['title'])}", ""]
         lines += [md_cell(t["summary"]), ""] if t["summary"] else []
         for i in t["items"]:
-            extra = " · ".join(x for x in (md_cell(i["team"]), f"blast {i['blast']}" if i["blast"] != "low" else "") if x)
-            lines.append(f"- **{TYPES.get(i['type'], 'Changed')}**: {md_cell(i['summary'])} ({_pr(i['pr'], i['url'])})" + (f" · {extra}" if extra else ""))
+            lines.append(f"- **{TYPES.get(i['type'], 'Changed')}**: {md_cell(i['summary'])} ({_pr(i['pr'], i['url'])})" + (f" · {md_cell(i['team'])}" if i["team"] else "")
+                         + _badges(i["blast"], i.get("breaking", False)))
             lines += [f"  - Verify: {md_cell(i['verify'])}"] if i["verify"] else []
         lines.append("")
     if out["maintenance"]:
@@ -300,20 +307,34 @@ def _changelog_md(out: dict, heading: str) -> str:
     return "\n".join(lines)
 
 
+def _ratio(types: dict[str, int]) -> str:
+    return f"{types.get('feature', 0) + types.get('improvement', 0)}:{types.get('fix', 0)}"
+
+
 def _blast_md(out: dict, heading: str) -> str:
     m = out["meta"]
-    lines = [heading, "", "| Team | PRs | High blast | Breaking candidates | Notable changes |", "| --- | --- | --- | --- | --- |"]
-    for t, st in sorted(out["teams"].items(), key=lambda kv: (-kv[1]["high_blast"], -kv[1]["prs"], kv[0])):
+    order = sorted(out["teams"].items(), key=lambda kv: (-kv[1]["high_blast"], -kv[1]["medium_blast"], -kv[1]["prs"], kv[0]))
+    lines = [heading, "", "| Team | PRs | High | Medium | Breaking | Source LOC | Code owners | Notable changes |", "| --- | --- | --- | --- | --- | --- | --- | --- |"]
+    for t, st in order:
         notable = "; ".join(f"{_pr(c['pr'], c['url'])} {md_cell(c['summary'])[:80]}" for c in st["changes"])
-        lines.append(f"| {md_cell(t)} | {st['prs']} | {st['high_blast']} | {st['breaking_candidates']} | {notable} |")
+        lines.append(f"| {md_cell(t)} | {st['prs']} | {st['high_blast']} | {st['medium_blast']} | {st['breaking_candidates']} | {st['src_loc']} | "
+                     f"{_list(st['code_owners'], 3) or '-'} | {notable} |")
+    lines += ["", "### Team delivery metrics", "", "| Team | Changes : fixes | Lead time p50 | No substantive review | Reverts / hotfixes | Affected by other teams' PRs |",
+              "| --- | --- | --- | --- | --- | --- |"]
+    for t, st in order:
+        lead = f"{st['lead_hours_p50']:g} h" if st["lead_hours_p50"] is not None else "-"
+        lines.append(f"| {md_cell(t)} | {_ratio(st['types'])} | {lead} | {st['unreviewed']} of {st['prs']} | {st['defects']} | {st['affected_by_others']} |")
     if out["tests"]:
-        lines += ["", "### Suggested tests", "", "| Team | Test |", "| --- | --- |"]
-        lines += [f"| {md_cell(t['team'])} | {md_cell(t['what'])} |" for t in out["tests"]]
+        lines += ["", "### Suggested tests", "", "| Team | Test | PRs |", "| --- | --- | --- |"]
+        lines += [f"| {md_cell(t['team'])} | {md_cell(t['what'])} | {', '.join('#' + str(p) for p in t['prs'][:6])} |" for t in out["tests"]]
     lines += ["", "### How this was computed", "",
-              f"- Teams: CODEOWNERS ({m['codeowners_rules']} rules), else a `team/` label, else the top-level directory; a PR counts for the team owning most of its files. {m['note']}",
-              "- Blast radius: changed lines, modules, auth/billing/security/SRE areas (always high), contract/public changes (external), and other teams' code that uses the changed symbols (internal).",
-              f"- Breaking changes: diff heuristics for the top {m['diff_limit']} PRs by priority ({m['diff_prs']} read, {len(m['diff_errors'])} failed to fetch), path-only candidates for the rest, declared breaking changes in titles, bodies and labels."
-              + (f" {m['files_truncated_prs']} PR(s) have more files than the tracker returned." if m["files_truncated_prs"] else ""), ""]
+              "- Team: the Jira Eng Scrum Team of the linked issue; else the PR author's team; else the CODEOWNERS group owning most files; else a `team/` label; else the top-level "
+              f"directory. Code owners are shown separately ({m['codeowners_rules']} CODEOWNERS rules). {m['note']}",
+              "- Risk: source lines and modules only (tests, docs, lock and generated files are excluded); auth, security, billing and SRE source paths, database migrations, "
+              "breaking-change signals and public contracts used by other teams are always high; otherwise points for size, spread, consumers, missing tests, thin review, "
+              "reverts, failed CI, urgent Jira priority and release branches.",
+              f"- Breaking changes: diff heuristics for the top {m['diff_limit']} PRs by priority ({m['diff_prs']} read, {len(m['diff_errors'])} failed to fetch), path-only candidates for the rest, "
+              "declared breaking changes in titles, bodies and labels." + (f" {m['files_truncated_prs']} PR(s) have more files than the tracker returned." if m["files_truncated_prs"] else ""), ""]
     return "\n".join(lines)
 
 
@@ -329,8 +350,8 @@ def digest_line(out: dict) -> str:
         return ""
     n = s["breaking_high"] + s["breaking_medium"]
     top = out["breaking_changes"][0] if out["breaking_changes"] else None
-    return (f"{s['changes']} change(s) in {s['themes']} group(s) · {n} breaking-change candidate{'s' if n != 1 else ''} ({s['breaking_high']} high confidence)"
-            + (f" · first: {top['what'][:90]} (PR #{top['pr']})" if top else ""))
+    return (f"{s['changes']} change(s) in {s['themes']} group(s) · {s['high']} high and {s['medium']} medium risk · {n} breaking-change candidate{'s' if n != 1 else ''} "
+            f"({s['breaking_high']} high confidence)" + (f" · first: {top['what'][:90]} (PR #{top['pr']})" if top else ""))
 
 
 def write_outputs(out: dict, reports_dir: Path, label: str) -> str:

@@ -169,6 +169,15 @@ def resolve_field_id(config: dict, field_name: str) -> str | None:
     return None
 
 
+def field_text(value) -> str:
+    """Display text of a Jira field value: a select/object (``value``/``name``), a list of them (joined), or a plain value."""
+    if isinstance(value, dict):
+        return str(value.get("value") or value.get("name") or "")
+    if isinstance(value, list):
+        return ", ".join(t for t in (field_text(v) for v in value) if t)
+    return str(value) if value else ""
+
+
 def _team_of_recent_assignee(config: dict, assignee: str, cache_key: str) -> str | None:
     """Team (custom field) of the most recent issue assigned in the last 30 days to ``assignee`` (a JQL user expression)."""
     if cache_key and cache_key in _user_team_cache:
@@ -196,10 +205,7 @@ def _team_of_recent_assignee(config: dict, assignee: str, cache_key: str) -> str
         for issue in resp.json().get("issues", []):
             team_val = issue.get("fields", {}).get(field_id)
             if team_val:
-                team_str = (
-                    team_val.get("value") or team_val.get("name")
-                    if isinstance(team_val, dict) else str(team_val)
-                )
+                team_str = field_text(team_val)
                 if team_str:
                     print(f"[jira-api] auto-detected team: '{team_str}'", flush=True)
                     if cache_key:

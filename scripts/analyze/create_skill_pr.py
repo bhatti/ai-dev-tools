@@ -27,7 +27,7 @@ from pathlib import Path
 
 from scripts.analyze import audit_options
 from scripts.analyze.kb_writer import KB_ROOT, build_kb_files, select_entries
-from scripts.analyze.learnings_report import load_learnings, render_learnings_md
+from scripts.analyze.learnings_report import load_learnings, load_stats, render_learnings_md
 from scripts.analyze.skills_report import render_skills_report_md
 from scripts.common import bitbucket_api
 from scripts.common.artifacts import read_json as artifacts_read_json
@@ -160,7 +160,7 @@ def main() -> None:
             # Raw JSON action=update: content_to_add is only the new section — append to existing.
             content_to_add = change.get("content_to_add", "")
             if content_to_add:
-                existing = target.read_text(encoding="utf-8").rstrip() if target.exists() else ""
+                existing = target.read_text(encoding="utf-8").rstrip() if target.is_file() else ""
                 final_content = (existing + "\n\n" + content_to_add) if existing else content_to_add
                 print(f"[create-skill-pr] raw-update fallback: appending to {file_path}", flush=True)
 
@@ -502,7 +502,8 @@ def _kb_docs(learnings: dict, priority: tuple[str, ...], codebase_dir: Path) -> 
 
 
 def _learnings_md(learnings: dict, options: "audit_options.AuditOptions", reports_dir: Path) -> str:
-    return render_learnings_md(learnings, options.reviewers, audit_options.load_unmatched(reports_dir), audit_options.load_aliases(reports_dir))
+    return render_learnings_md(learnings, options.reviewers, audit_options.load_unmatched(reports_dir), audit_options.load_aliases(reports_dir),
+                               load_stats(reports_dir))
 
 
 def _repo_label(config: dict, tracker: str) -> str:

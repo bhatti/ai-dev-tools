@@ -18,7 +18,7 @@ import click
 
 from scripts.common import codeowners
 from scripts.common.config import get_workspace_dir, load_config
-from scripts.common.pr_classify import blast_level, classify_pr_category, extract_issue_ref as _extract_issue_ref
+from scripts.common.pr_classify import assess_blast, classify_pr_category, extract_issue_ref as _extract_issue_ref
 from scripts.common.pr_signals import collect_signals
 from scripts.mq._shared import SENSITIVE_PATHS, apply_repo_override, fetch_pr_files, parse_pr_ref, repo_slug, resolve_tracker, top_level_module
 
@@ -26,17 +26,13 @@ def _compute_scope(
     files: list[dict],
     rules: list[codeowners.Rule],
 ) -> tuple[str, str, list[str], set[str]]:
-    """Compute scope name, blast_radius, touched paths, and owner teams."""
+    """Compute scope name, blast_radius (``pr_classify.assess_blast``), sensitive paths, and owner teams."""
     owner_sets: dict[str, set[str]] = {}
     modules: set[str] = set()
-    total_lines = 0
     sensitive_touched: list[str] = []
 
     for f in files:
         path = f.get("path", "")
-        additions = f.get("additions", 0)
-        deletions = f.get("deletions", 0)
-        total_lines += additions + deletions
 
         module = top_level_module(path)
         modules.add(module)
@@ -60,7 +56,7 @@ def _compute_scope(
     else:
         scope = "cross-scope"
 
-    blast_radius = blast_level(total_lines, n_modules, bool(sensitive_touched))
+    blast_radius = assess_blast(files)["level"]
 
     return scope, blast_radius, sensitive_touched, all_owners
 

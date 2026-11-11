@@ -3,6 +3,7 @@
 from unittest.mock import patch
 
 from scripts.analyze import change_impact as ci
+from scripts.common import team_resolver as tr
 
 
 def pr(num, files, title="change", labels=(), body="", state="merged", **kw):
@@ -38,7 +39,7 @@ class TestTeamsAndOwners:
     def test_a_pr_spanning_many_areas_keeps_only_its_biggest_owners(self):
         files = [("billing/a.py", 1, 1), ("billing/b.py", 1, 1), ("auth/a.py", 1, 1), ("web/x.ts", 1, 1), ("proto/p.proto", 1, 1), ("search/s.py", 1, 1)]
         r = facts([pr(1, files)])["prs"][0]
-        assert len(r["teams"]) == ci.MAX_TEAMS and r["teams"][0] == "payments"
+        assert len(r["teams"]) == tr.MAX_TEAMS and r["teams"][0] == "payments"
 
     def test_a_pr_counts_once_for_the_team_owning_most_of_it(self):
         f = facts([pr(1, [("billing/a.py", 1, 1), ("billing/b.py", 1, 1), ("web/x.ts", 1, 1)])])
@@ -60,7 +61,8 @@ class TestBlastRadius:
 
     def test_ordinary_small_change_is_low_and_large_one_is_high(self):
         assert facts([pr(1, [("search/a.py", 2, 1)])])["prs"][0]["blast"]["level"] == "low"
-        assert facts([pr(2, [("search/a.py", 400, 10)])])["prs"][0]["blast"]["level"] == "high"
+        assert facts([pr(2, [("search/a.py", 400, 10)])])["prs"][0]["blast"]["level"] == "medium"          # one module, no tests
+        assert facts([pr(3, [("search/a.py", 900, 100), ("web/b.ts", 100, 50)])])["prs"][0]["blast"]["level"] == "high"
 
     def test_external_when_a_contract_or_public_surface_changes(self):
         assert facts([pr(1, [("proto/pay.proto", 1, 1)])])["prs"][0]["blast"]["external"] is True
@@ -134,7 +136,36 @@ class TestPromptFacts:
         f = facts([pr(i, [("search/a.py", 1, 1)], title=f"change {i}") for i in range(1, 30)] + [pr(99, [("auth/x.py", 1, 1)])])
         text = ci.prompt_facts(f)
         assert all(f"#{i} " in text for i in (1, 15, 29, 99)) and text.index("#99") < text.index("#29 ")
-        assert ci.prompt_facts(f, max_lines=5).count("\n") <= 5
+        assert ci.prompt_facts(f, max_lines=5, max_cards=0).count("\n") <= 5
+
+
+    def test_impact_cards_cover_the_riskiest_non_low_prs_with_what_the_model_needs(self):
+        f = facts([pr(1, [("proto/pay.proto", 0, 1)], title="Drop currency", body="Removes the unused currency field."), pr(2, [("search/a.py", 2, 1)])],
+                  fetch=lambda c, t, n, m: (PROTO_DIFF, ""), grep=lambda sym, repo: ["web/checkout.ts"] if sym == "pay" else [])
+        text = ci.prompt_facts(f)
+        card = text[text.index("## Impact cards"):]
+        assert "### #1 Drop currency" in card and "why:" in card and "description: Removes the unused currency field." in card
+        assert "touches:" in card and "string currency = 3" in card and "used by: frontend (pay)" in card
+        assert "#2" not in card   # a low-risk PR gets a line, not a card
+        assert ci.prompt_facts(f, max_cards=0).count("## Impact cards") == 0
+
+
+class TestTeamMetrics:
+    def test_per_team_counts_loc_defects_review_depth_and_lead_time(self):
+        a = pr(1, [("billing/a.py", 100, 20)], title="Revert pay", created_at="2026-01-01T00:00:00Z", merged_at="2026-01-01T10:00:00Z", has_substantive_review=False, review_depth_known=True)
+        b = pr(2, [("billing/b.py", 10, 0), ("billing/b_test.py", 50, 0)], created_at="2026-01-01T00:00:00Z", merged_at="2026-01-02T00:00:00Z",
+               has_substantive_review=True, review_depth_known=True)
+        t = facts([a, b])["teams"]["payments"]
+        assert (t["prs"], t["src_loc"], t["defects"], t["unreviewed"], t["lead_hours_p50"]) == (2, 130, 1, 1, 24.0)
+        assert t["code_owners"] == ["payments"]
+
+    def test_unknown_review_depth_is_not_counted_as_unreviewed(self):
+        assert facts([pr(1, [("billing/a.py", 5, 0)])])["teams"]["payments"]["unreviewed"] == 0
+
+    def test_downstream_teams_are_counted_per_affecting_pr(self):
+        f = facts([pr(1, [("proto/pay.proto", 0, 1)]), pr(2, [("proto/pay.proto", 0, 2)])], fetch=lambda c, t, n, m: (PROTO_DIFF, ""),
+                  grep=lambda sym, repo: ["web/checkout.ts"] if sym == "pay" else [])
+        assert f["consumed"] == {"frontend": 2}
 
 
 class TestAutomatedPrs:
@@ -182,3 +213,54 @@ class TestBoundedWork:
 
 def diff_with(path, *lines):
     return f"diff --git a/{path} b/{path}\n--- a/{path}\n+++ b/{path}\n@@ -1,2 +1,2 @@\n" + "\n".join(lines) + "\n"
+
+
+class TestSpecificImpact:
+    def test_stem_ignores_test_markers_and_extensions(self):
+        assert [ci._stem(p) for p in ("billing/test_pay.py", "pay_test.go", "src/Pay.spec.ts", "PayTests.cs", "pay.py")] == ["pay"] * 5
+
+    def _repo(self, tmp_path, files):
+        import subprocess
+        subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+        for f in files:
+            (tmp_path / f).parent.mkdir(parents=True, exist_ok=True)
+            (tmp_path / f).write_text("x")
+        subprocess.run(["git", "-C", str(tmp_path), "add", "."], check=True)
+        return str(tmp_path)
+
+    def test_the_existing_tests_of_the_changed_code_are_named(self, tmp_path):
+        repo = self._repo(tmp_path, ["billing/charge.py", "tests/test_charge.py", "tests/test_charge_refund.py", "web/app.ts"])
+        with patch("scripts.analyze.change_impact.fetch_pr_diff", return_value=("", "")):
+            f = ci.build_facts([pr(1, [("billing/charge.py", 100, 30)])], CODEOWNERS, {"DEFAULT_TRACKER": "github"}, diff_limit=0, repo_dir=repo)
+        what = [t["what"] for t in f["prs"][0]["tests"]]
+        assert any(w.startswith("Run the existing tests of the changed code: tests/test_charge.py") for w in what)
+
+    def test_a_large_change_without_any_test_file_says_so(self, tmp_path):
+        repo = self._repo(tmp_path, ["search/engine.py", "tests/test_other.py"])
+        with patch("scripts.analyze.change_impact.fetch_pr_diff", return_value=("", "")):
+            f = ci.build_facts([pr(1, [("search/engine.py", 300, 10)])], CODEOWNERS, {"DEFAULT_TRACKER": "github"}, diff_limit=0, repo_dir=repo)
+        assert any("No test file found for engine.py" in t["what"] for t in f["prs"][0]["tests"])
+
+    def test_signals_become_tests_naming_the_file_and_consumers_get_their_own(self):
+        f = facts([pr(1, [("proto/pay.proto", 0, 1)], title="Drop currency")], fetch=lambda c, t, n, m: (PROTO_DIFF, ""),
+                  grep=lambda sym, repo: ["web/checkout.ts"] if sym == "pay" else [])
+        r = f["prs"][0]
+        assert r["surface"] and any("string currency = 3" in x for x in r["surface"])
+        by_team = {t["team"] for t in r["tests"]}
+        assert "platform" in by_team or r["team"] in by_team
+        assert any("[pay.proto]" in t["what"] for t in r["tests"])
+        assert any(t["team"] == "frontend" and "pay" in t["what"] for t in r["tests"])
+
+    def test_low_risk_prs_carry_no_tests_and_the_body_is_kept_short_and_inert(self):
+        f = facts([pr(1, [("search/a.py", 2, 1)], body="line one\nline two `````" + "x" * 2000)])
+        r = f["prs"][0]
+        assert r["tests"] == [] and "\n" not in r["body"] and "`" not in r["body"] and len(r["body"]) <= 800
+
+
+class TestReviewDepthIsOnlyEvidenceWhenKnown:
+    def test_unanalysed_review_depth_adds_no_risk_but_known_thin_review_does(self):
+        files = [("search/a.py", 120, 60), ("web/b.ts", 40, 0)]    # 220 source lines in two modules, no tests: medium either way
+        unknown = facts([pr(1, files, has_substantive_review=False)])["prs"][0]            # review_depth_known absent: the False is only the default
+        thin = facts([pr(2, files, has_substantive_review=False, review_depth_known=True)])["prs"][0]
+        assert "no substantive review" not in unknown["blast"]["reasons"] and "no substantive review" in thin["blast"]["reasons"]
+        assert thin["blast"]["score"] == unknown["blast"]["score"] + 1

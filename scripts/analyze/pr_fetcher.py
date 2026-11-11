@@ -40,6 +40,9 @@ _RUBBER_STAMP_RE = re.compile(
 # build_pr_context: chars of PR metadata reserved per PR before comments get the rest of its budget.
 _PR_HEADER_RESERVE = 1200
 _MIN_COMMENT_BUDGET = 600
+# PRs that do not fit the budget at DETAIL_CHARS each are listed as one COMPACT_CHARS row instead of being cut mid-section
+_DETAIL_CHARS = 2500
+_COMPACT_CHARS = 170
 
 # Cache for raw issue API responses (populated by fetch_issue_details)
 _issue_raw_cache: dict[str, dict] = {}
@@ -1202,7 +1205,7 @@ def classify_comments(comments: list[dict]) -> dict:
     }
 
 
-def _is_rubber_stamp_comment(body: str) -> bool:
+def is_rubber_stamp_comment(body: str) -> bool:
     """Return True if the comment body is a rubber-stamp with no substantive feedback.
 
     Catches: silent approval, LGTM, +1, looks good, emoji-only, and short generic praise.
@@ -1229,7 +1232,7 @@ def _compute_review_depth(human_comments: list[dict], approvers: list[str]) -> d
     substantive_commenters: set[str] = set()
     substantive_count = 0
     for c in human_comments:
-        if not _is_rubber_stamp_comment(c.get("body", "")):
+        if not is_rubber_stamp_comment(c.get("body", "")):
             substantive_count += 1
             author = c.get("author", "")
             if author:
@@ -1476,6 +1479,32 @@ def _extract_links(text: str) -> list[str]:
 # Context builder
 # ---------------------------------------------------------------------------
 
+def _split_for_budget(prs: list[dict], max_chars: int, priority_authors: tuple[str, ...]) -> tuple[list[dict], list[dict]]:
+    """``(detailed, compact)``: as many PRs as fit ``max_chars`` at ``_DETAIL_CHARS`` each (the rest at ``_COMPACT_CHARS``),
+    chosen by review activity of the requested reviewers, then risk, then substantive comments, then recency.
+    Original order is kept inside each part."""
+    n = len(prs)
+    fit = (max_chars - n * _COMPACT_CHARS) // (_DETAIL_CHARS - _COMPACT_CHARS)
+    k = n if n * _DETAIL_CHARS <= max_chars else min(n, max(fit, 3))
+    if k >= n:
+        return list(prs), []
+    prio = {a.lower() for a in priority_authors}
+
+    def rank(pr: dict):
+        theirs = any((c.get("author") or "").lower() in prio or (c.get("author_alias") or "").lower() in prio for c in pr.get("human_comments") or [])
+        return (theirs, pr.get("risk_score") or 0, pr.get("substantive_human_comment_count") or 0, pr.get("number") or 0)
+
+    chosen = {id(p) for p in sorted(prs, key=rank, reverse=True)[:k]}
+    return [p for p in prs if id(p) in chosen], [p for p in prs if id(p) not in chosen]
+
+
+def _compact_row(pr: dict) -> str:
+    """One line for a PR that is not shown in detail."""
+    size = f"+{pr.get('additions', 0)}/-{pr.get('deletions', 0)}" if pr.get("additions") or pr.get("deletions") else "size ?"
+    return (f"- #{pr['number']} {str(pr.get('title', ''))[:90]} | {pr.get('author', '?')} | {pr.get('state', 'merged')} | {size} | "
+            f"review: {pr.get('review_decision') or 'none'} | blast: {pr.get('blast_radius') or '?'} | substantive comments: {pr.get('substantive_human_comment_count', 0)}")
+
+
 def build_pr_context(prs: list[dict], max_chars: int = 100_000, priority_authors: tuple[str, ...] = ()) -> str:
     """Serialize PR data as structured Markdown for the Claude prompt.
 
@@ -1489,15 +1518,19 @@ def build_pr_context(prs: list[dict], max_chars: int = 100_000, priority_authors
     if not prs:
         return "(no PRs available)"
 
-    per_pr_budget = max(max_chars // max(len(prs), 1), 500)
-    lines: list[str] = [f"## PRs ({len(prs)} total)\n"]
+    detailed, compact = _split_for_budget(prs, max_chars, priority_authors)
+    per_pr_budget = max(max_chars // max(len(detailed), 1), _DETAIL_CHARS)
+    header = f"## PRs ({len(prs)} total" + (f", {len(detailed)} in detail, {len(compact)} compact below" if compact else "") + ")\n"
+    lines: list[str] = [header]
     total = 0
 
-    for pr in prs:
+    for pr in detailed:
         section: list[str] = []
         pr_state = pr.get("state", "merged")
         section.append(f"### PR #{pr['number']}: {pr['title']}")
         section.append(f"- **Author**: {pr.get('author', '?')}")
+        if pr.get("team"):
+            section.append(f"- **Team**: {pr['team']} ({pr.get('team_source', '?')})")
         section.append(f"- **State**: {pr_state}")
         if pr_state == "merged":
             section.append(f"- **Merged**: {pr.get('merged_at', '?')}")
@@ -1658,5 +1691,9 @@ def build_pr_context(prs: list[dict], max_chars: int = 100_000, priority_authors
 
         lines.append(pr_text)
         total += len(pr_text)
+
+    if compact:
+        lines.append("## Other PRs (compact: only the riskiest and most reviewed are shown in detail above)\n")
+        lines += [_compact_row(pr) for pr in compact]
 
     return "\n".join(lines)

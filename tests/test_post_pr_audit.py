@@ -373,10 +373,12 @@ class TestChangelogInSlack:
         reports = Path(config["WORKSPACE_DIR"]) / "reports"
         if with_changelog:
             f = {"prs": [{"number": 1, "title": "Pay", "url": "", "author": "d", "state": "merged", "merged_at": "", "files": 1, "loc": 1, "files_truncated": False,
-                          "classes": {}, "areas": [], "teams": ["payments"], "owners": [], "owner_source": "codeowners",
-                          "blast": {"level": "high", "external": True, "internal": [], "reasons": []}, "diff_read": True,
-                          "signals": [{"kind": "field_removed", "file": "p.proto", "evidence": "x", "confidence": "high", "detail": ""}], "consumers": []}],
-                 "teams": {"payments": {"prs": 1, "high_blast": 1, "breaking_candidates": 1}}, "breaking": [],
+                          "classes": {}, "areas": [], "teams": ["payments"], "owners": [], "owner_source": "codeowners", "code_owners": ["payments"], "team": "payments",
+                          "team_source": "jira", "jira": {}, "blast": {"level": "high", "score": 7, "external": True, "internal": [], "reasons": []}, "diff_read": True,
+                          "signals": [{"kind": "field_removed", "file": "p.proto", "evidence": "x", "confidence": "high", "detail": ""}], "consumers": [], "surface": [],
+                          "tests": [], "body": "", "defect": False, "created_at": "", "src_loc": 1, "reviewed": None}],
+                 "teams": {"payments": {"prs": 1, "high_blast": 1, "medium_blast": 0, "breaking_candidates": 1, "src_loc": 1, "defects": 0, "unreviewed": 0, "code_owners": ["payments"],
+                                        "lead_hours_p50": None}}, "consumed": {}, "breaking": [],
                  "meta": {"prs": 1, "diff_prs": 1, "diff_limit": 25, "diff_errors": [], "codeowners_rules": 1, "files_truncated_prs": 0, "note": "n"}}
             (reports / "changelog.json").write_text(json.dumps(cr.merge(f, None)))
         return config

@@ -32,6 +32,7 @@ import requests
 
 from scripts.common.config import get_workspace_dir, load_config, worker_count
 from scripts.common.pr_signals import tracker_name
+from scripts.common import team_resolver
 from scripts.common.pr_metrics import QUEUE_COLUMNS, enrich_with_signals
 from scripts.standup.gather_jira import (
     get_active_sprints,
@@ -470,6 +471,7 @@ def _enrich_prs_with_metrics(prs: list[dict], config: dict, tracker: str) -> Non
     for pr in prs:
         files = files_by_id.get(str(pr.get("id", "")), [])
         enrich_pr_with_metrics(pr, files=files or None)
+    team_resolver.attach(prs, config, changes_of=lambda pr: files_by_id.get(str(pr.get("id", "")), []))
 
 
 def main() -> None:

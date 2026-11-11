@@ -22,6 +22,7 @@ from datetime import datetime, timezone
 
 import click
 
+from scripts.common import team_resolver
 from scripts.common.config import get_workspace_dir, load_config, worker_count
 from scripts.common.pr_metadata import _BB_CI_MAP as _bb_ci_map
 from scripts.common.pr_classify import (
@@ -143,6 +144,7 @@ def _enrich_prs_with_diffstat(prs: list[dict], config: dict) -> None:
             _enrich_pr_with_metrics(pr, files=files)
         except Exception as exc:
             print(f"[collect_ready] warn: enrich failed PR#{pr['pr_number']}: {exc}", flush=True)
+    team_resolver.attach(prs, config, changes_of=lambda pr: diffstats.get(pr["pr_number"], []))
 
 
 def _compute_age_hours(created_at: str) -> float:

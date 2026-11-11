@@ -59,13 +59,86 @@ def top_level_module(filepath: str) -> str:
     return parts[0]
 
 
-def blast_level(total_lines: int, n_modules: int, sensitive_touched: bool) -> str:
-    """The one blast-radius rule: high above 300 changed lines, 3+ modules or any sensitive path; medium above 50 lines or 2 modules."""
-    if total_lines > 300 or n_modules >= 3 or sensitive_touched:
-        return "high"
-    if total_lines > 50 or n_modules >= 2:
-        return "medium"
-    return "low"
+_NON_SOURCE = re.compile(
+    r"(?i)(^|/)(node_modules|vendor|dist|build|generated|__generated__|\.yarn|docs?)(/|$)"
+    r"|(^|/)(package-lock\.json|yarn\.lock|pnpm-lock\.yaml|Cargo\.lock|go\.sum|poetry\.lock|Gemfile\.lock|composer\.lock)$"
+    r"|\.(lock|map|snap|md|rst|txt|adoc)$|\.min\.(js|css)$|\.pb\.go$"
+)
+_TEST_DIR = re.compile(r"(?i)(^|/)(tests?|__tests__|spec|e2e|testdata|fixtures?)(/|$)")
+_HIGH_BLAST_AREAS = ("auth", "security", "billing", "sre")
+_HIGH_PRIORITIES = ("highest", "blocker", "critical", "high", "p0", "p1")
+
+
+def is_source_path(path: str) -> bool:
+    """Application code: not a test, doc, lock file, generated or vendored file."""
+    return bool(path) and not is_test_file(path) and not _TEST_DIR.search(path) and not _NON_SOURCE.search(path)
+
+
+def assess_blast(changes: list[dict], *, areas=(), classes=(), breaking=(), consumer_teams: int = 0, owner_teams: int = 0, external: bool = False,
+                 files_truncated: bool = False, substantive_review: bool | None = None, defect: bool = False, ci_failed: bool = False,
+                 priority: str = "", base_branch: str = "") -> dict:
+    """The one blast-radius assessment: ``{level, score, reasons}`` from evidence, not from raw size.
+
+    ``changes`` are ``{path, additions, deletions}``. Only source code counts toward size and module spread (tests, docs, lock files
+    and generated files do not). Any *hard trigger* makes it high: a sensitive area (auth, security, billing, SRE) in source, a database
+    migration or a breaking-change signal of medium or high confidence. Otherwise points add up
+    (source size, module spread, consumers, no tests, thin review, escaped defects, failed CI, urgent Jira priority, release branch);
+    6 or more is high, 3 or more medium. Everything beyond ``changes`` is optional: what is unknown adds nothing.
+    """
+    src = [c for c in changes if is_source_path(c.get("path", ""))]
+    tests = [c for c in changes if is_test_file(c.get("path", "")) or _TEST_DIR.search(c.get("path", ""))]
+    loc = sum(c.get("additions", 0) + c.get("deletions", 0) for c in src)
+    modules = len({top_level_module(c["path"]) for c in src})
+    hard: list[str] = []
+    for area in dict.fromkeys(a for a in areas if a in _HIGH_BLAST_AREAS):
+        hard.append(f"changes the {area} area")
+    if any(SENSITIVE_PATHS.search(c["path"]) for c in src) and not hard:
+        hard.append("touches a sensitive path (auth, secrets, migrations, ...)")
+    if "migration" in classes:
+        hard.append("database migration or schema change")
+    if any(b in ("high", "medium") for b in breaking):
+        hard.append("possible breaking change")
+    points: list[tuple[int, str]] = []
+    for limit, pts in ((1000, 4), (400, 3), (150, 2), (50, 1)):
+        if loc > limit:
+            points.append((pts, f"{loc} changed source lines"))
+            break
+    for limit, pts in ((5, 3), (3, 2), (2, 1)):
+        if modules >= limit:
+            points.append((pts, f"{modules} source modules"))
+            break
+    if consumer_teams >= 2:
+        points.append((2, f"used by {consumer_teams} other teams"))
+    elif consumer_teams == 1:
+        points.append((1, "used by another team"))
+    if owner_teams >= 3:
+        points.append((2, f"owned by {owner_teams} code-owner groups"))
+    if external:
+        points.append((1, "public contract, API or SDK"))
+    if loc > 50 and not tests:
+        points.append((1, "no tests changed"))
+    if loc > 150 and substantive_review is False:
+        points.append((1, "no substantive review"))
+    if defect:
+        points.append((2, "revert or hotfix"))
+    if ci_failed:
+        points.append((1, "CI failed"))
+    if (priority or "").lower() in _HIGH_PRIORITIES:
+        points.append((1, f"{priority} priority"))
+    if re.search(r"(?i)(^|/)(release|hotfix|rc|stage)[-/]", base_branch or ""):
+        points.append((1, f"targets {base_branch}"))
+    if files_truncated:
+        points.append((1, "more files than the tracker returned"))
+    score = sum(p for p, _ in points)
+    if hard:
+        level = "high"
+    elif loc == 0:
+        level = "low"      # test-only, docs-only and lock-file-only changes
+    else:
+        level = "high" if score >= 6 else "medium" if score >= 3 else "low"
+        if external and level == "low":
+            level = "medium"   # other teams can see and call it, whatever its size
+    return {"level": level, "score": score, "reasons": hard + [r for _, r in sorted(points, key=lambda x: -x[0])]}
 
 
 def is_test_file(path: str) -> bool:
@@ -628,8 +701,7 @@ def enrich_pr_with_metrics(pr: dict, files: list[dict] | None = None) -> None:
 
     blast = pr.get("blast_radius")
     if blast is None:  # nobody computed it (the audit path): derive it from the changed files, never default to "low"
-        paths = [f.get("path", "") for f in files or []]
-        blast = blast_level(total_loc, len({top_level_module(p) for p in paths if p}), any(SENSITIVE_PATHS.search(p) for p in paths))
+        blast = assess_blast(list(files or []))["level"]
     pr["blast_radius"] = apply_blast_cap(blast, flags)
 
     risk = compute_risk_score(pr, files)

@@ -1054,16 +1054,21 @@ class TestBlastRadiusFromFiles:
     def test_sensitive_paths_are_high_whatever_the_size(self):
         assert self._enrich([("services/auth/token.py", 2, 1)]) == "high"
 
-    def test_large_change_is_high(self):
-        assert self._enrich([("svc/a.py", 200, 150)]) == "high"
+    def test_large_untested_change_across_modules_is_high(self):
+        assert self._enrich([("a/x.py", 300, 200), ("b/y.py", 30, 0), ("c/z.py", 20, 0)]) == "high"
 
-    def test_three_modules_is_high(self):
-        assert self._enrich([("a/x.py", 1, 1), ("b/y.py", 1, 1), ("c/z.py", 1, 1)]) == "high"
+    def test_size_alone_is_not_high_and_spread_without_size_is_not_risk(self):
+        assert self._enrich([("svc/a.py", 200, 150)]) == "medium"                                    # 350 source lines, one module, no tests
+        assert self._enrich([("a/x.py", 1, 1), ("b/y.py", 1, 1), ("c/z.py", 1, 1)]) == "low"       # three modules, six lines
 
     def test_medium_and_low(self):
-        assert self._enrich([("svc/a.py", 40, 30)]) == "medium"
-        assert self._enrich([("a/x.py", 5, 5), ("b/y.py", 5, 5)]) == "medium"
+        assert self._enrich([("a/x.py", 80, 40), ("b/y.py", 30, 10)]) == "medium"                   # 160 lines in two modules, no tests
+        assert self._enrich([("svc/a.py", 40, 30)]) == "low"
         assert self._enrich([("svc/a.py", 3, 1)]) == "low"
+
+    def test_tests_docs_and_lock_files_do_not_count_toward_size(self):
+        files = [("svc/a.py", 20, 5), ("svc/a_test.py", 400, 0), ("docs/guide.md", 300, 0), ("package-lock.json", 5000, 4000)]
+        assert self._enrich(files) == "low"
 
     def test_an_explicit_value_set_by_the_caller_is_kept(self):
         assert self._enrich([("svc/a.py", 3, 1)], blast_radius="high") == "high"
@@ -1071,7 +1076,23 @@ class TestBlastRadiusFromFiles:
     def test_docs_and_test_only_prs_stay_capped(self):
         assert self._enrich([("docs/auth/guide.md", 400, 10)], title="docs: update the auth guide") in ("low", "medium")
 
-    def test_blast_level_rule(self):
-        from scripts.common.pr_classify import blast_level
-        assert [blast_level(301, 1, False), blast_level(50, 3, False), blast_level(1, 1, True), blast_level(51, 1, False), blast_level(1, 2, False),
-                blast_level(50, 1, False)] == ["high", "high", "high", "medium", "medium", "low"]
+    def test_assess_blast_levels_and_reasons(self):
+        from scripts.common.pr_classify import assess_blast
+        big = [{"path": "a/x.py", "additions": 900, "deletions": 100}, {"path": "b/y.py", "additions": 100, "deletions": 50}]
+        a = assess_blast(big)
+        assert a["level"] == "high" and a["score"] == 6 and a["reasons"][0] == "1150 changed source lines"
+        assert assess_blast(big + [{"path": "a/x_test.py", "additions": 5, "deletions": 0}])["score"] == 5       # tests changed: no "no tests" point
+        assert assess_blast([{"path": "a/x.py", "additions": 2, "deletions": 1}], breaking=["medium"])["level"] == "high"
+        assert assess_blast([{"path": "a/x.py", "additions": 2, "deletions": 1}], classes=["migration"])["reasons"] == ["database migration or schema change"]
+        small = [{"path": "a/x.py", "additions": 2, "deletions": 1}]
+        assert assess_blast(small, external=True, consumer_teams=2)["level"] == "medium"      # evidence, not an automatic high
+        assert assess_blast(small, external=True)["level"] == "medium"
+        assert assess_blast([{"path": "a/x.py", "additions": 2, "deletions": 1}], breaking=["low"])["level"] == "low"
+        assert assess_blast([{"path": "docs/auth/a.md", "additions": 50, "deletions": 0}], areas=())["level"] == "low"
+
+    def test_review_defect_priority_and_branch_evidence_raise_a_mid_sized_change(self):
+        from scripts.common.pr_classify import assess_blast
+        mid = [{"path": "a/x.py", "additions": 120, "deletions": 60}, {"path": "b/y.py", "additions": 40, "deletions": 0}]
+        assert assess_blast(mid)["level"] == "medium"
+        worse = assess_blast(mid, substantive_review=False, defect=True, priority="Highest", base_branch="release/4.1")
+        assert worse["level"] == "high" and {"no substantive review", "revert or hotfix", "Highest priority", "targets release/4.1"} <= set(worse["reasons"])

@@ -7,13 +7,14 @@ full runs. Names the user types ("CJ", "pat", "JB") must resolve to people throu
         --tests pr-audit-reviewers-bb,pr-audit-reviewers-bb-jira-scope,pr-audit-reviewers-gh
 
     PYTHONPATH=. KUBE_CONTEXT=docker-desktop python3 tests/test_pod_functional.py \
-        --tests pr-audit-reviewers-full-bb,pr-audit-no-reviewers-full-bb,pr-audit-reviewers-nomatch-bb
+        --tests pr-audit-reviewers-full-bb,pr-audit-no-reviewers-full-bb,pr-audit-no-reviewers-scale-bb,pr-audit-reviewers-nomatch-bb
 
 pr-audit-reviewers-bb            fetch: CJ,pat,JB resolve to people, PRs match, aliases are recorded (no Jira scope)
 pr-audit-reviewers-bb-jira-scope same, with the Jira board scope active (the case that leaked unfiltered PRs)
 pr-audit-reviewers-gh            fetch on GitHub with a login (server-side search)
 pr-audit-reviewers-full-bb       whole audit + dry-run PR step: only the requested reviewers reach the report and the knowledge base
 pr-audit-no-reviewers-full-bb    same without --reviewers: everyone's learnings, no reviewer profiles, plain listing
+pr-audit-no-reviewers-scale-bb   60 PRs, no reviewers: the learnings run sees the comments (the 500-PR bug), Jira teams, risk table, impact
 pr-audit-reviewers-nomatch-bb    a name nobody has: the audit still runs, says so, and shows everyone's learnings
 pr-audit-team-scope-bb           real Jira + Bitbucket: no --team => no filter (org defaults ignored); bare --team => the Slack user's default team; unknown user => no filter
 pr-audit-changelog-gh            changelog facts on a real public GitHub repo with CODEOWNERS (PAR_CL_ORG/PAR_CL_REPO, default cli/cli): teams from
@@ -36,6 +37,8 @@ SCRIPTS = [
     "scripts/analyze/plan_skill_updates.py", "scripts/analyze/create_ygs_pr.py", "scripts/common/person_match.py",
     "scripts/common/comment_select.py", "scripts/common/http_retry.py", "scripts/common/report_renderer.py",
     "scripts/common/config.py", "scripts/common/slack_format.py",
+    "scripts/common/team_resolver.py", "scripts/common/jira_api.py", "scripts/common/pr_metrics.py", "scripts/analyze/learnings_run.py",
+    "scripts/mq/collect_ready.py", "scripts/mq/scope_router.py", "scripts/standup/gather_pr_queue.py", "scripts/analyze/run_open_prs.py",
 ]
 BB_REVIEWERS = os.environ.get("PAR_BB_REVIEWERS", "")
 GH_ORG = os.environ.get("PAR_GH_ORG", "")
@@ -108,6 +111,43 @@ if problems:
     print("PROBLEMS: " + "; ".join(problems), file=sys.stderr); sys.exit(1)
 '''
 
+_FACTS_BB = r'''
+import sys
+sys.path.insert(0, "/app")
+from collections import Counter
+from pathlib import Path
+from scripts.common.config import load_config
+from scripts.common.repo_utils import resolve_repo_url, clone_for_audit
+from scripts.common import codeowners, team_resolver
+from scripts.analyze.pr_fetcher import fetch_prs
+from scripts.analyze import change_impact as ci, changelog_report as cr
+cfg = load_config()
+cfg["DEFAULT_TRACKER"] = "jira"
+repo = Path("/tmp/audited")
+ok, branch = clone_for_audit(resolve_repo_url(cfg), cfg.get("BB_REPO_BRANCH") or "dev", repo, depth=50)
+assert ok, "clone failed"
+prs = fetch_prs(cfg, 60)
+rules = codeowners.load(str(repo))
+team_resolver.attach(prs, cfg, rules)
+facts = ci.build_facts(prs, rules, cfg, diff_limit=60, repo_dir=str(repo))
+out = cr.merge(facts, None)
+levels = Counter(r["blast"]["level"] for r in facts["prs"])
+why = Counter(x.split(" (")[0][:48] for r in facts["prs"] if r["blast"]["level"] == "high" for x in r["blast"]["reasons"])
+src = Counter(p["team_source"] for p in prs)
+print(f"::add-task-context RISK::{dict(levels)}")
+print(f"::add-task-context HIGH_WHY::{why.most_common(8)}")
+print(f"::add-task-context TEAM_SOURCES::{dict(src)}")
+print(f"::add-task-context TEAMS::{len({p['team'] for p in prs})}")
+print(f"::add-task-context BREAKING::{[(b['kind'], b['confidence']) for b in out['breaking_changes']][:8]}")
+cons = Counter(c["team"] for r in facts["prs"] for c in r["consumers"])
+print(f"::add-task-context CONSUMER_TEAMS::{cons.most_common(5)}")
+problems = []
+if levels["high"] > 0.35 * len(prs): problems.append(f"too many high-risk PRs: {dict(levels)}")
+if src["jira"] < 0.5 * len(prs): problems.append(f"few teams from Jira: {dict(src)}")
+if problems:
+    print("PROBLEMS: " + "; ".join(problems), file=sys.stderr); sys.exit(1)
+'''
+
 _CHANGELOG_CHECK = r'''
 import json, subprocess, sys
 sys.path.insert(0, "/app")
@@ -119,7 +159,7 @@ from scripts.common import codeowners
 cfg = load_config()
 cfg["DEFAULT_TRACKER"] = "github"
 repo = Path("/tmp/audited"); subprocess.run(["git", "clone", "-q", "--depth", "1", f"https://github.com/{cfg['GH_ORG']}/{cfg['GH_REPO']}.git", str(repo)], check=True)
-prs = fetch_prs(cfg, 20)
+prs = fetch_prs(cfg, 60)
 rules = codeowners.load(str(repo))
 facts = ci.build_facts(prs, rules, cfg, diff_limit=5, repo_dir=str(repo))
 out = cr.merge(facts, None)
@@ -128,12 +168,18 @@ section = cr.write_outputs(out, reports, "pod")
 problems = []
 if not prs: problems.append("no PRs")
 if not rules: problems.append("no CODEOWNERS rules found in the checkout")
-if not all(r["teams"] for r in facts["prs"]): problems.append("a PR without a team")
+if sum(bool(r["team"]) for r in facts["prs"]) < 0.8 * len(prs): problems.append("most PRs have no team")   # a PR whose file list failed to load can have none
 if any(r["blast"]["level"] not in ("low", "medium", "high") for r in facts["prs"]): problems.append("bad blast level")
 if facts["meta"]["diff_prs"] < 1: problems.append(f"no diff was read: {facts['meta']['diff_errors']}")
 for name in ("changelog.json", "changelog.md", "changelog.html", "blast_radius.md", "blast_radius.html"):
     if not (reports / name).stat().st_size: problems.append(name + " is empty")
 if not section.startswith("## Changelog & Blast Radius"): problems.append("section heading missing")
+from collections import Counter
+levels = Counter(r["blast"]["level"] for r in facts["prs"])
+why = Counter(x.split(" (")[0][:48] for r in facts["prs"] if r["blast"]["level"] == "high" for x in r["blast"]["reasons"])
+print(f"::add-task-context RISK::{dict(levels)}")
+print(f"::add-task-context HIGH_WHY::{why.most_common(6)}")
+if levels["high"] > 0.35 * len(prs): problems.append(f"too many high-risk PRs: {dict(levels)}")
 print(f"::add-task-context PRS::{len(prs)}")
 print(f"::add-task-context TEAMS::{','.join(sorted(facts['teams']))}")
 print(f"::add-task-context DIFFS::{facts['meta']['diff_prs']}")
@@ -203,7 +249,7 @@ def build_tests(h: ModuleType) -> dict:
                         "SLACK_CHANNEL": "", "SLACK_THREAD_TS": ""})
             with h.pod_fixture(name) as pod:
                 audit = h.exec_step(pod, "audit", f"mkdir -p {ws}/reports {ws}/logs && python3 -m scripts.analyze.run_pr_audit --n-prs 3",
-                                    env, timeout=1500)
+                                    env, timeout=2700)
                 result.steps.append(audit)
                 if not audit.ok:
                     return h._fail(result, audit, f"audit exit {audit.returncode}: {audit.stderr[-500:]}")
@@ -214,7 +260,8 @@ def build_tests(h: ModuleType) -> dict:
                 if not create.ok:
                     return h._fail(result, create, f"create_skill_pr exit {create.returncode}: {create.stderr[-500:]}")
                 diag = h.exec_step(pod, "diagnose", f"ls -la {ws}/reports | head -40; echo ---; cat {ws}/reports/run_options.json; echo ---; "
-                                   f"head -c 1500 {ws}/reports/review_learnings.md; echo ---; ls {ws}/reports/dry_run 2>&1 | head", env, timeout=60)
+                                   f"head -c 2500 {ws}/reports/review_learnings.md; echo ---; ls {ws}/reports/dry_run 2>&1 | head; echo ---CHANGELOG; "
+                                   f"head -c 6500 {ws}/reports/changelog.md; echo ---BLAST; head -c 3500 {ws}/reports/blast_radius.md", env, timeout=60)
                 result.steps.append(diag)
                 h._kubectl("exec", pod, "--", "bash", "-c", f"cat > /tmp/verify.py << 'PYEOF'\nimport json, os, glob\nws = '{ws}'\n{checks}\nPYEOF")
                 verify = h.exec_step(pod, "verify", "python3 /tmp/verify.py", env, timeout=60)
@@ -229,13 +276,17 @@ def build_tests(h: ModuleType) -> dict:
         "R = ws + '/reports'\n"
         "opts = json.load(open(R + '/run_options.json'))\n"
         "ents = json.load(open(R + '/review_learnings.json')).get('entries', []) if os.path.exists(R + '/review_learnings.json') else []\n"
-        "learn = ('review_learnings.md', 'review_learnings.html') if (opts['reviewers'] or ents) else ()\n"
-        "for f in ('pr_audit_report.md', 'pr_audit_report.html', *learn,\n"
+        "stats = json.load(open(R + '/review_learnings_stats.json')) if os.path.exists(R + '/review_learnings_stats.json') else {}\n"
+        "if not stats: issues.append('no review_learnings_stats.json: the learnings run did not start')\n"
+        "for f in ('pr_audit_report.md', 'pr_audit_report.html', 'review_learnings.md', 'review_learnings.html',\n"
         "          'skill_updates_report.md', 'skill_updates_report.html', 'run_options.json', 'changelog.md', 'changelog.html', 'changelog.json', 'blast_radius.md', 'blast_radius.html', 'change_facts.json'):\n"
         "    if not os.path.exists(R + '/' + f) or os.path.getsize(R + '/' + f) == 0: issues.append('missing report ' + f)\n"
         "cl = json.load(open(R + '/changelog.json')) if os.path.exists(R + '/changelog.json') else {}\n"
         "if cl.get('mode') not in ('model', 'facts'): issues.append('changelog mode missing: ' + str(cl.get('mode')))\n"
         "if 'Changelog & Blast Radius' not in open(R + '/pr_audit_report.md').read(): issues.append('report lacks the Changelog & Blast Radius section')\n"
+        "if 'High-risk changes' not in open(R + '/changelog.md').read(): issues.append('changelog lacks the High-risk changes table')\n"
+        "if not cl.get('teams'): issues.append('no teams in the changelog')\n"
+        "if stats.get('substantive', 0) >= 5 and not ents and stats.get('blocks_answered') == stats.get('blocks'): issues.append('learnings run answered but produced no entries')\n"
         "md = open(R + '/review_learnings.md').read() if os.path.exists(R + '/review_learnings.md') else ''\n"
         "kb = glob.glob(R + '/dry_run/files/.claude/skills/review-knowledge/**/*.md', recursive=True)\n"
         "profiles = [k for k in kb if '/reviewers/' in k]\n"
@@ -283,6 +334,20 @@ def build_tests(h: ModuleType) -> dict:
             return h._fail(result, step, f"exit {step.returncode}: {step.stderr[-500:]}")
         return h._pass(result, f"prs={step.context.get('PRS')} teams={step.context.get('TEAMS')} diffs={step.context.get('DIFFS')} {step.context.get('DIGEST', '')} elapsed={step.elapsed:.0f}s")
 
+    def test_facts_bb(base_env):
+        """Teams (Jira), risk and consumers on the real private-repo checkout, without a model: the calibration run."""
+        result = h.TestResult("pr-audit-facts-bb")
+        ws = "/workspace/facts_bb"
+        env = bb_env(base_env, ws, jira_scope=False)
+        env["PR_SIGNALS"] = "off"
+        with h.pod_fixture("pr-audit-facts-bb") as pod:
+            h._kubectl("exec", pod, "--", "bash", "-c", f"cat > /tmp/facts_bb.py << 'PYEOF'\n{_FACTS_BB}\nPYEOF")
+            step = h.exec_step(pod, "facts", f"mkdir -p {ws}/reports && python3 /tmp/facts_bb.py", env, timeout=1500)
+            result.steps.append(step)
+        if not step.ok:
+            return h._fail(result, step, f"exit {step.returncode}: {step.stderr[-700:]}")
+        return h._pass(result, f"risk={step.context.get('RISK')} why={step.context.get('HIGH_WHY')} sources={step.context.get('TEAM_SOURCES')} elapsed={step.elapsed:.0f}s")
+
     def test_team_scope(base_env):
         result = h.TestResult("pr-audit-team-scope-bb")
         ws = "/workspace/team_scope"
@@ -298,11 +363,13 @@ def build_tests(h: ModuleType) -> dict:
 
     return {
         "pr-audit-team-scope-bb": test_team_scope,
+        "pr-audit-facts-bb": test_facts_bb,
         "pr-audit-changelog-gh": test_changelog_gh,
         "pr-audit-reviewers-bb": fetch_test("pr-audit-reviewers-bb", "jira", BB_REVIEWERS, lambda b, ws: bb_env(b, ws, False), True),
         "pr-audit-reviewers-bb-jira-scope": fetch_test("pr-audit-reviewers-bb-jira-scope", "jira", BB_REVIEWERS, lambda b, ws: bb_env(b, ws, True), True),
         "pr-audit-reviewers-gh": fetch_test("pr-audit-reviewers-gh", "github", GH_REVIEWER, gh_env, True),
         "pr-audit-reviewers-full-bb": full_test("pr-audit-reviewers-full-bb", f"--n-prs 3 --reviewers {BB_REVIEWERS} --dry-run", with_reviewers),
         "pr-audit-no-reviewers-full-bb": full_test("pr-audit-no-reviewers-full-bb", "--n-prs 3 --dry-run", without),
+        "pr-audit-no-reviewers-scale-bb": full_test("pr-audit-no-reviewers-scale-bb", "--n-prs 60 --dry-run", without),
         "pr-audit-reviewers-nomatch-bb": full_test("pr-audit-reviewers-nomatch-bb", "--n-prs 3 --reviewers zzzqqq --dry-run", nomatch),
     }

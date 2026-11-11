@@ -39,6 +39,8 @@ DEFAULTS: dict[str, str] = {
     "N_COMMITS":                      "1000",
     "AUDIT_FOCUS":                    "all",
     "MAX_TURNS_AUDIT":                "80",
+    "MAX_TURNS_LEARNINGS":            "10",
+    "MAX_TURNS_CHANGELOG":            "15",
     "MAX_AUDIT_SIZE":                 "10485760",
     "N_PRS":                          "50",
     "PR_AUDIT_FOCUS":                 "all",
@@ -117,6 +119,8 @@ _ALIASES: list[tuple[str, str]] = [
     ("NCommits",                    "N_COMMITS"),
     ("AuditFocus",                  "AUDIT_FOCUS"),
     ("MaxTurnsAudit",               "MAX_TURNS_AUDIT"),
+    ("MaxTurnsLearnings",           "MAX_TURNS_LEARNINGS"),
+    ("MaxTurnsChangelog",           "MAX_TURNS_CHANGELOG"),
     ("MaxAuditSize",                "MAX_AUDIT_SIZE"),
     # PR audit config
     ("NPrs",                        "N_PRS"),

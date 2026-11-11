@@ -9,23 +9,36 @@ def sig(kind="field_removed", confidence="high", file="proto/pay.proto", evidenc
     return {"kind": kind, "file": file, "evidence": evidence, "confidence": confidence, "detail": ""}
 
 
-def rec(num, teams=("payments",), level="low", signals=(), internal=(), external=False, title=None):
-    return {"number": num, "title": title or f"PR {num}", "url": f"https://x/{num}", "author": "dev", "state": "merged", "merged_at": "2026-01-02", "files": 1, "loc": 5,
-            "files_truncated": False, "classes": {}, "areas": [], "teams": list(teams), "owners": [], "owner_source": "codeowners",
-            "blast": {"level": level, "external": external, "internal": list(internal), "reasons": ["r"]}, "signals": list(signals), "consumers": [], "diff_read": True,
-            "labels": []}
+def rec(num, teams=("payments",), level="low", signals=(), internal=(), external=False, title=None, tests=(), surface=(), consumers=(), score=0, **kw):
+    r = {"number": num, "title": title or f"PR {num}", "url": f"https://x/{num}", "author": "dev", "state": "merged", "merged_at": "2026-01-02", "files": 1, "loc": 5,
+         "files_truncated": False, "classes": {}, "areas": [], "teams": list(teams), "owners": [], "owner_source": "codeowners",
+         "code_owners": list(teams), "team": teams[0] if teams else "", "team_source": "jira", "jira": {},
+         "blast": {"level": level, "score": score, "external": external, "internal": list(internal), "reasons": ["r"]}, "signals": list(signals),
+         "consumers": list(consumers), "diff_read": True, "labels": [], "surface": list(surface), "tests": [{"team": teams[0] if teams else "", "what": t} for t in tests],
+         "body": "", "defect": False, "created_at": "2026-01-01T00:00:00Z", "src_loc": 5, "reviewed": None}
+    r.update(kw)
+    return r
 
 
 def facts(*records):
-    teams = {}
+    teams, consumed = {}, {}
     for r in records:
-        for t in r["teams"]:
-            s = teams.setdefault(t, {"prs": 0, "high_blast": 0, "breaking_candidates": 0})
-            s["prs"] += 1
-            s["high_blast"] += r["blast"]["level"] == "high"
-            s["breaking_candidates"] += any(x["confidence"] in ("high", "medium") for x in r["signals"])
-    return {"prs": list(records), "teams": teams, "breaking": [], "meta": {"prs": len(records), "diff_prs": len(records), "diff_limit": 25, "diff_errors": [],
-                                                                               "codeowners_rules": 3, "files_truncated_prs": 0, "note": "n"}}
+        for c in {c["team"] for c in r["consumers"]} - {r["team"]}:
+            consumed[c] = consumed.get(c, 0) + 1
+        if not r["team"]:
+            continue
+        s = teams.setdefault(r["team"], {"prs": 0, "high_blast": 0, "medium_blast": 0, "breaking_candidates": 0, "src_loc": 0, "defects": 0, "unreviewed": 0,
+                                         "code_owners": [], "lead_hours_p50": None})
+        s["prs"] += 1
+        s["high_blast"] += r["blast"]["level"] == "high"
+        s["medium_blast"] += r["blast"]["level"] == "medium"
+        s["breaking_candidates"] += any(x["confidence"] in ("high", "medium") for x in r["signals"])
+        s["src_loc"] += r["src_loc"]
+        s["defects"] += bool(r["defect"])
+        s["unreviewed"] += r["reviewed"] is False
+        s["code_owners"] = sorted(set(s["code_owners"]) | set(r["code_owners"]))
+    return {"prs": list(records), "teams": teams, "consumed": consumed, "breaking": [], "meta": {"prs": len(records), "diff_prs": len(records), "diff_limit": 25, "diff_errors": [],
+                                                                                                    "codeowners_rules": 3, "files_truncated_prs": 0, "note": "n"}}
 
 
 def write(tmp_path, data):
@@ -147,18 +160,18 @@ class TestRender:
 
     def test_items_show_type_summary_link_team_and_verify(self):
         md = cr.render_markdown(self._out())
-        assert "- **New**: Pay API v2 \\| new ([#1](https://x/1)) · payments · blast high" in md
+        assert "- **New**: Pay API v2 \\| new ([#1](https://x/1)) · payments · **HIGH RISK** · **BREAKING**" in md
         assert "Verify: replay payloads" in md and "#### Maintenance" in md and "[#3](https://x/3)" in md
 
     def test_breaking_table_explains_what_may_break_with_a_linked_pr(self):
         md = cr.render_markdown(self._out())
-        row = next(l for l in md.splitlines() if l.startswith("| high |"))
+        row = [l for l in md.splitlines() if l.startswith("| high |")][-1]   # the breaking-change table comes after the high-risk table
         assert "field was removed" in row and "[#1](https://x/1)" in row and "web" in row and "field_removed" not in row
 
     def test_evidence_is_escaped_exactly_once(self):
         out = cr.merge(facts(rec(1, signals=[sig("required_added", "high", "x.json", "required property a|b")])), None)
         assert "a|b" in out["breaking_changes"][0]["what"]   # the data stays raw
-        row = next(l for l in cr.render_markdown(out).splitlines() if l.startswith("| high |"))
+        row = [l for l in cr.render_markdown(out).splitlines() if l.startswith("| high |")][-1]
         assert "a\\|b" in row and "a\\\\|b" not in row
 
     def test_untrusted_text_is_escaped(self):
@@ -183,3 +196,58 @@ class TestRender:
         assert "Blast radius by team" in blast and "Breaking-change candidates" not in blast
         assert "<h2>" in (tmp_path / "changelog.html").read_text() and (tmp_path / "blast_radius.html").exists()
         assert section.startswith("## Changelog & Blast Radius")
+
+
+class TestRiskAndMetrics:
+    def _out(self):
+        sig_ = sig("route_removed", "high", "api/routes.py", "PATCH /system/logger")
+        f = facts(rec(1, level="high", score=9, signals=[sig_], internal=["web"], consumers=[{"team": "web", "symbol": "logger", "paths": ["web/a.ts"]}],
+                      surface=["route removed: PATCH /system/logger"], tests=["Run the existing tests of the changed code: tests/test_logger.py"],
+                      title="feat: drop PATCH /system/logger", reasons_=None),
+                  rec(2, level="medium", score=3, title="fix: retry on 429", tests=["Run the existing tests of the changed code: tests/test_retry.py"]),
+                  rec(3, teams=("web",), level="low", title="fix: label", defect=True, reviewed=False),
+                  rec(4, level="low", title="chore: bump x"))
+        return cr.merge(f, {"themes": [], "impact": [{"pr": 1, "functionality": "Removes the logger override route", "apis": ["PATCH /system/logger"],
+                                                      "depends_on": ["web (logger settings page)"], "tests": ["Open the settings page and change the log level"]}]})
+
+    def test_risk_rows_are_sorted_riskiest_first_and_carry_everything_needed(self):
+        r = self._out()["risk"]
+        assert [x["pr"] for x in r] == [1, 2]
+        top = r[0]
+        assert top["functionality"] == "Removes the logger override route" and top["apis"] == ["PATCH /system/logger"] and top["depends_on"] == ["web (logger settings page)"]
+        assert top["breaking"] and "route was removed" in top["breaking"][0].lower()
+        assert top["tests"][0].startswith("Run the existing tests") and "Open the settings page and change the log level" in top["tests"]
+
+    def test_without_the_model_functionality_comes_from_the_title_and_surface_from_facts(self):
+        out = cr.merge(facts(rec(1, level="high", score=7, surface=["contract: proto/pay.proto"], title="feat: add export")), None)
+        assert out["risk"][0]["functionality"] == "add export" and out["risk"][0]["apis"] == ["contract: proto/pay.proto"]
+
+    def test_the_high_risk_table_and_details_are_in_the_changelog_before_the_themes(self):
+        md = cr.render_markdown(self._out())
+        assert md.index("### High-risk changes") < md.index("### Changes") < md.index("### Breaking-change candidates")
+        row = next(l for l in md.splitlines() if l.startswith("| high |") and "logger" in l)
+        assert "[#1](https://x/1)" in row and "PATCH /system/logger" in row and "web (logger settings page)" in row
+        assert "#### Details of the highest-risk PRs" in md and "- Why high:" in md and "- Test:" in md
+
+    def test_items_of_risky_prs_carry_badges(self):
+        out = self._out()
+        flags = {i["pr"]: (i["blast"], i["breaking"]) for t in out["themes"] for i in t["items"]}
+        assert flags[1] == ("high", True) and flags[2] == ("medium", False)
+
+    def test_team_tables_have_metrics_and_downstream_impact(self):
+        out = self._out()
+        t = out["teams"]["payments"]
+        assert (t["prs"], t["high_blast"], t["medium_blast"]) == (3, 1, 1) and out["downstream"] == {"web": 1}
+        md = cr.render_markdown(out)
+        assert "### Team delivery metrics" in md
+        assert "| web | 0:1 | - | 1 of 1 | 1 | 1 |" in md   # one fix, no lead time known, 1 of 1 unreviewed, 1 revert, affected by 1 other-team PR
+        assert out["summary"]["high"] == 1 and out["summary"]["medium"] == 1 and out["summary"]["low"] == 2
+
+    def test_tests_are_listed_once_per_team_with_the_prs_they_cover(self):
+        f = facts(rec(1, level="high", tests=["Run X"]), rec(2, level="high", tests=["Run X"]), rec(3, level="medium", tests=["Run Y"]))
+        out = cr.merge(f, None)
+        assert {(t["team"], t["what"]): t["prs"] for t in out["tests"]} == {("payments", "Run X"): [1, 2], ("payments", "Run Y"): [3]}
+        assert "| payments | Run X | #1, #2 |" in cr.render_markdown(out)
+
+    def test_digest_mentions_risk_counts(self):
+        assert "1 high and 1 medium risk" in cr.digest_line(self._out())

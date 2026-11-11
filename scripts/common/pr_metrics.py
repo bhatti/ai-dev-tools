@@ -415,6 +415,7 @@ REGISTRY: dict[str, Metric] = {m.id: m for m in (
     Metric("tasks", "Tasks", _c_tasks, "Tasks (human · bot)", _r_tasks, needs="tasks"),
     Metric("major", "Major/Critical", _c_major, "Major/Critical Issues", _r_major, needs="comments"),
     Metric("issues", "Issues", _c_issues),
+    Metric("team", "Team", lambda pr, ctx: str(pr["team"]).replace("|", "\\|") if pr.get("team") else "—"),
     Metric("author", "Author", _c_author),
     Metric("jira", "Jira", _c_jira),
     Metric("priority", "Priority", _c_priority),
@@ -425,13 +426,13 @@ REGISTRY: dict[str, Metric] = {m.id: m for m in (
 
 #: Columns of the per-PR table shown by every multi-PR report. There is no title column: the title is the hover text of the PR link
 #: (and the Jira summary that of the Jira link), so rows stay short.
-TABLE_COLUMNS = ("status", "pr", "category", "type", "origin", "blast", "risk", "loc", "files", "ci", "age",
+TABLE_COLUMNS = ("status", "pr", "team", "category", "type", "origin", "blast", "risk", "loc", "files", "ci", "age",
                  "reviewers", "comments", "tasks", "major", "commits", "issues")
 #: Stacked PRs (target a feature branch) show where they point and their complexity, and drop files.
-STACKED_COLUMNS = ("pr", "target", "category", "type", "origin", "blast", "risk", "loc", "complexity", "ci", "age",
+STACKED_COLUMNS = ("pr", "team", "target", "category", "type", "origin", "blast", "risk", "loc", "complexity", "ci", "age",
                    "reviewers", "comments", "tasks", "major", "commits", "issues")
 #: The sprint PR queue (`prs`): who/what/when plus the same metrics, grouped by status by the caller.
-QUEUE_COLUMNS = ("ci", "pr", "jira", "author", "age", "priority", "category", "type", "origin", "blast", "risk", "loc", "files",
+QUEUE_COLUMNS = ("ci", "pr", "jira", "team", "author", "age", "priority", "category", "type", "origin", "blast", "risk", "loc", "files",
                  "complexity", "reviewer_names", "comments", "tasks", "major", "commits")
 #: Rows of the one single-PR metrics table, in display order.
 SINGLE_ROWS = ("scope", "blast", "loc", "files", "risk", "category", "owners", "sensitive", "age", "origin", "commits", "reviewers",

@@ -79,6 +79,11 @@ class TestEnumsAndSymbols:
 
     def test_function_signature_changes(self):
         assert kinds(diff("sdk/client.py", "-def fetch(id, limit=10):", "+def fetch(id, limit=10, scope):")) == ["required_param_added"]
+
+    def test_optional_parameters_are_not_required_ones(self):
+        assert kinds(diff("sdk/client.ts", "-export function ingest(file: File) {", "+export function ingest(file: File, caller?: Caller) {")) == []
+        assert kinds(diff("sdk/Client.kt", "-fun ingest(file: File) {", "+fun ingest(file: File, caller: Caller?) {")) == []
+        assert kinds(diff("sdk/client.ts", "-export function ingest(file: File) {", "+export function ingest(file: File, caller: Caller) {")) == ["required_param_added"]
         assert kinds(diff("sdk/client.py", "-def fetch(id, limit=10):", "+def fetch(id):")) == ["param_removed"]
 
     def test_removed_public_function_but_not_private_or_tests(self):

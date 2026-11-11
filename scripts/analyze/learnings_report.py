@@ -82,7 +82,34 @@ def _line(text: object) -> str:
     return " ".join(str(text or "").split())
 
 
-def render_learnings_md(data: dict, requested: tuple[str, ...], unmatched: list[str], aliases: dict[str, list[str]] | None = None) -> str:
+def load_stats(reports_dir: Path) -> dict | None:
+    """``review_learnings_stats.json`` (what review comments existed and how many blocks the model answered), None when absent."""
+    try:
+        data = json.loads((reports_dir / "review_learnings_stats.json").read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _why_empty(stats: dict | None) -> str:
+    """Why no learnings came out, from what existed: no comments, no substantive ones, a failed run, or nothing durable in them."""
+    if not stats:
+        return ("No learnings were extracted from this PR set: none of the review comments carried a durable rule "
+                "(approvals, nits and thread chatter are skipped). Pass `--reviewers a,b` to focus on specific reviewers.")
+    if not stats.get("human_comments"):
+        return f"No learnings: the {stats.get('prs', 0)} PRs analyzed have no human review comments."
+    if not stats.get("substantive"):
+        return (f"No learnings: the {stats['human_comments']} human review comments on {stats.get('prs', 0)} PRs were approvals, nits or too short to hold a rule"
+                " (or, with `--reviewers`, none of them is by the requested reviewers).")
+    base = f"{stats['substantive']} substantive review comments from {stats.get('reviewers', 0)} reviewers were available"
+    blocks, answered = stats.get("blocks", 0), stats.get("blocks_answered", 0)
+    if blocks and answered < blocks:
+        return f"No learnings: {base}, but the model run returned no usable answer for {blocks - answered} of {blocks} block(s). See the job logs (`pr_audit.learnings*.log`)."
+    return f"No learnings: {base} and analysed, but no durable rule came out of them."
+
+
+def render_learnings_md(data: dict, requested: tuple[str, ...], unmatched: list[str], aliases: dict[str, list[str]] | None = None,
+                        stats: dict | None = None) -> str:
     """``requested``: reviewers the learnings are restricted to; ``unmatched``: requested names with no PR activity
     (when ``requested`` is empty they all failed and the learnings are from everyone); ``aliases``: who each matched."""
     entries = data.get("entries") or []
@@ -96,8 +123,9 @@ def render_learnings_md(data: dict, requested: tuple[str, ...], unmatched: list[
         out.append(f":warning: None of the requested reviewers ({', '.join(unmatched)}) matched anyone with PR activity "
                    "(tried name, first/last name, nickname, initials, username and id), so learnings from all reviewers are shown.")
     if not entries:
-        return "\n".join(out + ["", "No learnings were extracted from this PR set: none of the review comments carried a durable rule "
-                                 "(approvals, nits and thread chatter are skipped). Pass `--reviewers a,b` to focus on specific reviewers.", ""])
+        return "\n".join(out + ["", _why_empty(stats), ""])
+    if stats and stats.get("substantive"):
+        out += ["", f"*Based on {stats['substantive']} substantive review comments from {stats.get('reviewers', 0)} reviewers on {stats.get('prs', 0)} PRs.*"]
 
     by_cat: dict[str, list[dict]] = {}
     for e in entries:

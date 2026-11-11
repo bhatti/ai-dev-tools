@@ -5,6 +5,7 @@ files; only the network/LLM edges are faked (`gh`, the model, git push, Slack).
 """
 
 import json
+import re
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
@@ -57,16 +58,22 @@ class FakeGh:
 
 
 def _fake_claude(reports_dir: Path, prompts: list, learnings: dict, model_changelog=None):
+    """The model as the pod runs it: three different prompts (gap audit, one learnings block per call, changelog), each writing its own file."""
     def run(prompt, **kw):
         prompts.append(prompt)
+        if prompt.startswith("## Review learnings run"):
+            out = re.search(r"Write `reports/(learnings_part_\d+\.json)`", prompt).group(1)
+            (reports_dir / out).write_text(json.dumps(learnings))
+            return SimpleNamespace(status="DONE", output="", status_json={"status": "DONE"})
+        if prompt.startswith("## Changelog & Blast Radius run"):
+            if model_changelog is not None:
+                (reports_dir / "changelog_model.json").write_text(json.dumps(model_changelog))
+            return SimpleNamespace(status="DONE", output="", status_json={"status": "DONE"})
         (reports_dir / "pr_audit_report.md").write_text("# PR Audit -- o/r\n\n### Executive Summary\n\n" + "Review depth is shallow. " * 20)
         (reports_dir / "pr_audit_findings.json").write_text(json.dumps({"findings": [], "metrics": {}}))
         (reports_dir / "skill_improvements.json").write_text(json.dumps({
             "repo_skill_changes": [{"action": "create", "file_path": ".claude/skills/x/SKILL.md", "description": "d", "full_content": "body"}],
             "new_docs": [], "ygs_recommendations": []}))
-        (reports_dir / "review_learnings.json").write_text(json.dumps(learnings))
-        if model_changelog is not None:
-            (reports_dir / "changelog_model.json").write_text(json.dumps(model_changelog))
         return SimpleNamespace(status="DONE", output="", status_json={"status": "DONE", "spec_gap_count": 0, "design_gap_count": 0,
                                                                          "skill_gap_count": 0, "practice_gap_count": 0})
     return run
@@ -86,7 +93,7 @@ def workspace(tmp_path, monkeypatch):
     return tmp_path
 
 
-def run_audit(workspace, monkeypatch, message, gh=None, learnings=None, bb=None, codeowners="", model_changelog=None, diff=None):
+def run_audit(workspace, monkeypatch, message, gh=None, learnings=None, bb=None, codeowners="", model_changelog=None, diff=None, wrap_claude=None):
     """Run audit-prs the way the pod does: the Slack text arrives in SLACK_MESSAGE."""
     monkeypatch.setenv("SLACK_MESSAGE", message)
     gh = gh or FakeGh()
@@ -114,7 +121,7 @@ def run_audit(workspace, monkeypatch, message, gh=None, learnings=None, bb=None,
          patch("scripts.analyze.run_pr_audit._attach_review_signals"), \
          patch("scripts.analyze.run_pr_audit._load_skill_md", return_value="SKILL"), \
          patch("scripts.analyze.run_pr_audit.link_pr_to_issue", return_value=None), \
-         patch("scripts.analyze.run_pr_audit.run_claude", side_effect=_fake_claude(reports, prompts, learnings, model_changelog)), \
+         patch("scripts.analyze.run_pr_audit.run_claude", side_effect=(wrap_claude or (lambda f: f))(_fake_claude(reports, prompts, learnings, model_changelog))), \
          patch("scripts.analyze.change_impact.fetch_pr_diff", side_effect=fetch_diff), \
          patch("requests.get", side_effect=bb or (lambda *a, **k: (_ for _ in ()).throw(AssertionError("unexpected HTTP call")))):
         try:
@@ -122,7 +129,9 @@ def run_audit(workspace, monkeypatch, message, gh=None, learnings=None, bb=None,
             code = 0
         except SystemExit as e:
             code = e.code or 0
-    return SimpleNamespace(code=code, gh=gh, prompts=prompts, reports=reports, diff_calls=diff_calls)
+    kind = lambda head: [p for p in prompts if p.startswith(head)]
+    return SimpleNamespace(code=code, gh=gh, prompts=prompts, reports=reports, diff_calls=diff_calls, main=kind("## PR Audit Task"),
+                           learnings=kind("## Review learnings run"), changelog=kind("## Changelog & Blast Radius run"))
 
 
 def run_create(workspace, monkeypatch, push=False):
@@ -147,7 +156,7 @@ class TestWithoutReviewers:
     def test_the_learnings_report_exists_even_when_nothing_was_extracted(self, workspace, monkeypatch):
         audit = run_audit(workspace, monkeypatch, "https://github.com/o/r --n-prs 10", learnings={"entries": [], "reviewer_profiles": []})
         assert audit.code == 0
-        assert "No learnings were extracted" in (audit.reports / "review_learnings.md").read_text()
+        assert "no durable rule came out" in (audit.reports / "review_learnings.md").read_text()
         assert (audit.reports / "review_learnings.html").exists()
 
     def test_audit_then_pr_includes_everyones_learnings(self, workspace, monkeypatch):
@@ -156,7 +165,7 @@ class TestWithoutReviewers:
         assert all("--search" not in c for c in audit.gh.cmds)  # the plain listing, as before this feature
         md = (audit.reports / "review_learnings.md").read_text()
         assert "Check tenant on every query" in md and "No sleeps in tests" in md
-        assert "Reviewer focus" not in audit.prompts[0]
+        assert audit.learnings and all("Reviewer focus" not in p for p in audit.learnings)
         assert (audit.reports / "review_learnings.html").exists() and (audit.reports / "pr_audit_report.html").exists()
 
         pr = run_create(workspace, monkeypatch)
@@ -177,7 +186,7 @@ class TestWithReviewers:
         assert audit.code == 0
         searches = [c[c.index("--search") + 1] for c in audit.gh.cmds if "--search" in c]
         assert "reviewed-by:alice -author:alice" in searches and not any("bob" in s for s in searches)
-        assert "Reviewer focus" in audit.prompts[0] and "ONLY" in audit.prompts[0]
+        assert "Reviewer focus" in audit.learnings[0] and "ONLY" in audit.learnings[0]
         ctx = json.loads((audit.reports / "run_options.json").read_text())
         assert ctx["dry_run"] is True and ctx["reviewers"] == ["alice"] and ctx["reviewer_aliases"]["alice"] == ["alice"]
 
@@ -208,7 +217,7 @@ class TestWithReviewers:
         audit = run_audit(workspace, monkeypatch, "https://github.com/o/r --reviewers nobody --dry-run")
         assert audit.code == 0
         assert audit.gh.cmds[-1].count("--search") == 0  # the second, unfiltered listing produced the PRs
-        assert "Reviewer focus" not in audit.prompts[0] and "could not be matched" in audit.prompts[0]
+        assert "Reviewer focus" not in audit.learnings[0] and "could not be matched" in audit.learnings[0]
         md = (audit.reports / "review_learnings.md").read_text()
         assert "None of the requested reviewers (nobody)" in md and "all reviewers are shown" in md
         assert "Check tenant on every query" in md and "No sleeps in tests" in md  # everyone's learnings
@@ -326,7 +335,7 @@ class TestBitbucketWithReviewers:
         assert audit.code == 0
         assert bb.list_queries == ['reviewers.nickname="asmith"']  # --n-prs 2 is satisfied server-side: no scan
         assert 2 not in bb.detail_ids  # Bob's PR is never enriched
-        assert "asmith = " in audit.prompts[0] and "Alice Smith" in audit.prompts[0]
+        assert "asmith = " in audit.learnings[0] and "Alice Smith" in audit.learnings[0]
         md = (audit.reports / "review_learnings.md").read_text()
         assert "Check tenant on every query" in md and "No sleeps in tests" not in md and "Bob Lee" not in md
         run_create(bb_workspace, monkeypatch)
@@ -400,13 +409,16 @@ class TestChangelogGitHub:
         assert sorted(items) == [10, 11, 12]  # the changelog lists every PR, low-blast ones included
         assert items[10]["summary"] == "Pay no longer returns currency" and items[10]["team"] == "platform"
         assert items[11]["team"] == "identity" and items[11]["blast"] == "high"  # auth is always high
-        assert [(b["kind"], b["confidence"], b["what"]) for b in out["breaking_changes"]] == [("field_removed", "high", "Clients reading currency from Pay break")]
-        assert out["breaking_changes"][0]["url"] and "/10" in out["breaking_changes"][0]["url"]
+        pay = [b for b in out["breaking_changes"] if b["pr"] == 10]
+        assert [(b["kind"], b["confidence"], b["what"]) for b in pay] == [("field_removed", "high", "Clients reading currency from Pay break")]
+        assert pay[0]["url"] and "/10" in pay[0]["url"]
         for name in ("changelog.md", "changelog.html", "blast_radius.md", "blast_radius.html", "change_facts.json"):
             assert (audit.reports / name).exists()
         assert "Blast radius" not in (audit.reports / "changelog.md").read_text()
-        assert "changelog_model.json" in audit.prompts[0] and "#10" in audit.prompts[0] and "#12" in audit.prompts[0]  # the model sees every PR
-        assert out["summary"]["breaking_high"] == 1 and audit.diff_calls == ["10"]  # only the contract PR's diff is read
+        assert "changelog_model.json" in audit.changelog[0] and "#10" in audit.changelog[0] and "#12" in audit.changelog[0]  # the model sees every PR
+        assert all("changelog_model.json" not in p and "review_learnings.json" not in p for p in audit.main)
+        assert sorted(audit.diff_calls) == ["10", "11"]   # the contract PR and the high-risk auth PR are read; the low-risk button change (12) is not
+        assert {b["pr"] for b in out["breaking_changes"]} == {10, 11}   # the fake diff answers both with the proto change
 
     def test_the_section_is_also_in_the_html_report(self, workspace, monkeypatch):
         audit = run_audit(workspace, monkeypatch, "https://github.com/o/r", gh=_gh_with(self.ROWS), codeowners=CODEOWNERS_TEXT, diff=PROTO_DIFF)
@@ -419,7 +431,7 @@ class TestChangelogGitHub:
 
     def test_no_changelog_flag_skips_everything(self, workspace, monkeypatch):
         audit = run_audit(workspace, monkeypatch, "https://github.com/o/r --no-changelog", gh=_gh_with(self.ROWS), codeowners=CODEOWNERS_TEXT)
-        assert "Changelog & Blast Radius (specialist" not in audit.prompts[0]
+        assert audit.changelog == []
         assert not (audit.reports / "changelog.json").exists() and "Changelog & Blast Radius" not in (audit.reports / "pr_audit_report.md").read_text()
         assert audit.diff_calls == []
 
@@ -497,3 +509,38 @@ class TestTeamScopeThroughTheAudit:
             audit, seen = self._run(bb_workspace, monkeypatch, "--team")
         assert audit.code == 0 and seen["JIRA_SPACE"] == "Distributed" and seen["JIRA_BOARDS"] == ""
         assert mine.call_args[0][1] == "dev@example.com"
+
+
+class TestCreatePrWithBadModelOutput:
+    def test_an_update_aimed_at_a_directory_is_skipped_and_the_rest_is_still_proposed(self, workspace, monkeypatch):
+        audit = run_audit(workspace, monkeypatch, "https://github.com/o/r --n-prs 10")
+        assert audit.code == 0
+        (audit.reports / "skill_improvements.json").write_text(json.dumps({"repo_skill_changes": [
+            {"action": "update", "file_path": ".claude/skills/some-skill", "description": "d", "content_to_add": "new rule"},
+            {"action": "create", "file_path": ".claude/skills/ok/SKILL.md", "description": "d", "full_content": "body"}], "new_docs": [], "ygs_recommendations": []}))
+        (workspace / "repo" / ".claude" / "skills" / "some-skill").mkdir(parents=True)   # the model named a directory
+        pr = run_create(workspace, monkeypatch)
+        assert (pr.repo / ".claude/skills/ok/SKILL.md").read_text() == "body"
+
+
+class TestLearningsRunAtScale:
+    def test_every_reviewers_comments_reach_the_learnings_run_without_reviewers(self, workspace, monkeypatch):
+        audit = run_audit(workspace, monkeypatch, "https://github.com/o/r --n-prs 10")
+        assert len(audit.learnings) == 1 and "please change 1" in audit.learnings[0] and "please change 2" in audit.learnings[0]
+        stats = json.loads((audit.reports / "review_learnings_stats.json").read_text())
+        assert stats["substantive"] == 3 and stats["reviewers"] == 2 and stats["blocks"] == 1 == stats["blocks_answered"]
+
+    def test_a_failed_learnings_run_is_reported_in_the_report_not_hidden(self, workspace, monkeypatch):
+        audit = run_audit(workspace, monkeypatch, "https://github.com/o/r --n-prs 10", learnings={"entries": []})
+        md = (audit.reports / "review_learnings.md").read_text()
+        assert audit.code == 0 and "3 substantive review comments from 2 reviewers" in md and "no durable rule" in md
+
+    def test_a_crashed_learnings_run_does_not_fail_the_audit(self, workspace, monkeypatch):
+        def crash_on_learnings(real):
+            def run(prompt, **kw):
+                if prompt.startswith("## Review learnings run"):
+                    raise RuntimeError("model unavailable")
+                return real(prompt, **kw)
+            return run
+        audit = run_audit(workspace, monkeypatch, "https://github.com/o/r --n-prs 10", wrap_claude=crash_on_learnings)
+        assert audit.code == 0 and "1 of 1 block(s)" in (audit.reports / "review_learnings.md").read_text()

@@ -49,7 +49,7 @@ class TestComputeScope:
         assert sensitive == []
 
     def test_multi_module_medium_blast(self):
-        files = self._files(["frontend/app.ts", "docs/readme.md"], additions=15, deletions=10)
+        files = self._files(["frontend/app.ts", "backend/api.py"], additions=40, deletions=30)
         scope, blast, sensitive, owners = _compute_scope(files, [])
         assert scope == "cross-scope"
         assert blast == "medium"

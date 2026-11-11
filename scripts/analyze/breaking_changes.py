@@ -30,6 +30,79 @@ _MANIFEST = re.compile(r"(?i)(^|/)(go\.(mod|sum)|package(-lock)?\.json|yarn\.loc
 _FILE_HEADER = re.compile(r"^diff --git a/(.+?) b/(.+)$")
 
 
+# What each signal kind means for consumers, and the test that fits it ({e} = the quoted evidence).
+TEST_HINTS = {
+    "field_removed": "Consumer contract tests against the new schema (buf breaking / protobuf compatibility check); confirm no client still reads the field",
+    "field_renamed": "Consumer contract tests; keep the old name as a deprecated alias until clients migrate",
+    "field_renumbered": "Wire-compatibility test: decode payloads produced by the previous release",
+    "field_type_changed": "Wire-compatibility test with payloads from the previous release; check every consumer parses the new type",
+    "enum_value_removed": "Exhaustive-switch tests in every consumer and a test that stored/persisted values of the removed member still load",
+    "enum_value_changed": "Persisted-value and wire-format tests: stored data and clients must still map the old value",
+    "rpc_removed": "Contract tests for every caller of the removed rpc; confirm callers were migrated first",
+    "type_removed": "Build all consumers against the new contract; contract tests for each",
+    "endpoint_removed": "Contract tests (oasdiff / OpenAPI diff) and traffic check that the endpoint has no remaining callers",
+    "route_removed": "Contract tests and access-log check that the route has no remaining callers; keep a redirect or deprecation period",
+    "route_method_changed": "Contract tests for every caller; verify clients using the old method get a clear error",
+    "required_added": "Consumer contract tests: requests without the new required property must still be accepted or fail clearly",
+    "schema_field_removed": "Consumer contract tests (oasdiff / JSON schema compatibility) for readers of the removed property",
+    "type_changed": "Consumer contract tests with payloads using the old type",
+    "status_code_changed": "Client tests for error handling: callers that branch on the old status code",
+    "required_param_added": "Compile and run every caller of the changed function; add a default or a compatibility overload",
+    "param_removed": "Compile and run every caller of the changed function",
+    "public_symbol_removed": "Build all dependents; search for remaining usages before removing",
+    "db_drop": "Expand/contract migration rehearsal on a copy of production data; confirm nothing reads the dropped object and a rollback exists",
+    "db_rename": "Expand/contract rehearsal: old and new application versions must both run against the schema during rollout",
+    "db_type_changed": "Migration rehearsal on production-sized data (locks, rewrite time) and a compatibility test for old readers",
+    "db_not_null_no_default": "Rehearse on production-sized data; old application versions that omit the column will fail inserts",
+    "db_not_null_added": "Check existing rows and old writers before enforcing NOT NULL; rehearse on production-sized data",
+    "db_constraint_added": "Validate existing data against the new constraint and test writers that may violate it",
+    "default_changed": "Canary or staged rollout with metrics: behaviour changes for everyone relying on the old default, limit or timeout",
+    "declared_breaking": "Read the migration notes; run consumer regression suites against this change before release",
+    "contract_changed": "Contract diff (oasdiff / buf breaking) between the previous and this release",
+    "migration_changed": "Migration rehearsal on a production-sized copy; confirm rollback",
+    "config_changed": "Review changed defaults/keys; canary the rollout",
+    "api_changed": "Contract tests for the changed endpoints' consumers",
+    "enum_or_model_changed": "Serialization round-trip and exhaustive-switch tests in consumers",
+    "deprecation": "Track callers of the deprecated API and set a removal date",
+}
+
+WHAT_BROKE = {
+    "field_removed": "A field was removed from the contract ({e}); clients that still read it break",
+    "field_renamed": "A field was renamed ({e}); clients using the old name break",
+    "field_renumbered": "A wire field number changed ({e}); payloads from the previous release decode wrongly",
+    "field_type_changed": "A field changed type ({e}); clients parsing the old type break",
+    "enum_value_removed": "An enum value was removed ({e}); stored or sent values of it no longer map",
+    "enum_value_changed": "An enum value changed ({e}); persisted and wire values no longer match",
+    "rpc_removed": "An RPC was removed ({e}); callers fail",
+    "type_removed": "A type was removed from the contract ({e}); consumers no longer build",
+    "endpoint_removed": "An endpoint was removed ({e}); callers get errors",
+    "route_removed": "A route was removed ({e}); callers get errors",
+    "route_method_changed": "A route changed its HTTP method ({e}); callers using the old method fail",
+    "required_added": "New required input ({e}); existing requests or configs without it are rejected",
+    "schema_field_removed": "A schema property was removed ({e}); readers of it break",
+    "type_changed": "A schema type changed ({e}); producers or consumers of the old type break",
+    "status_code_changed": "An HTTP status code changed ({e}); clients branching on the old code misbehave",
+    "required_param_added": "A function gained a required parameter ({e}); existing callers no longer compile or run",
+    "param_removed": "A function parameter was removed ({e}); existing callers break",
+    "public_symbol_removed": "A public symbol was removed ({e}); dependents no longer build",
+    "db_drop": "A database object is dropped ({e}); anything reading it fails and the data is gone",
+    "db_rename": "A database column or table was renamed ({e}); the previous release cannot run against the new schema",
+    "db_type_changed": "A database column changed type ({e}); old readers and writers may fail, the migration can lock or rewrite the table",
+    "db_not_null_no_default": "A NOT NULL column without a default was added ({e}); older writers that omit it fail",
+    "db_not_null_added": "NOT NULL was enforced ({e}); rows or writers with nulls fail",
+    "db_constraint_added": "A database constraint was added ({e}); existing data or writers may violate it",
+    "default_changed": "A default, limit or timeout changed ({e}); behaviour changes for everyone relying on the old value",
+    "declared_breaking": "The PR declares a breaking change ({e})",
+    "contract_changed": "A contract file changed ({e}); not yet checked for compatibility",
+    "migration_changed": "A migration changed ({e}); rollout and rollback need a rehearsal",
+    "config_changed": "Configuration keys or defaults changed ({e})",
+    "api_changed": "API handlers changed ({e}); not yet checked for compatibility",
+    "enum_or_model_changed": "A model or enum changed ({e}); serialization and switches may break",
+    "deprecation": "Something is deprecated ({e}); callers must migrate before removal",
+    "semantic": "Behaviour changed while the contract stayed the same ({e})",
+}
+
+
 def _sig(kind: str, file: str, evidence: str, confidence: str, detail: str = "") -> dict:
     # Evidence is a quoted diff line: it can contain a credential that sits next to a "default" or "limit" key.
     return {"kind": kind, "file": file, "evidence": redact(evidence.strip()[:200]), "confidence": confidence, "detail": redact(detail)}
@@ -237,7 +310,7 @@ def _params(raw: str) -> dict[str, bool]:
             cur = ""
             if p and not p.startswith("*") and p not in ("self", "cls"):
                 name = re.split(r"[:=\s]", p.lstrip("&"))[0] if not re.match(r"^[\w<>\[\], ?]+\s+\w+$", p) else p.split()[-1]
-                out[name] = "=" in p or p.endswith("?")
+                out[name.rstrip("?")] = "=" in p or p.endswith("?") or name.endswith("?")   # `caller?: T` (TypeScript) and `T?` (Kotlin, Swift) are optional
         else:
             cur += ch
     return out
@@ -382,7 +455,8 @@ def tier1(classes: dict[str, list[str]]) -> list[dict]:
 
 
 def priority(classes: dict[str, list[str]], declared: bool, blast: str) -> int:
-    """Higher = read this PR's diff first (contract, migration and declared changes, then API, enums/models, config)."""
+    """Higher = read this PR's diff first (contract, migration and declared changes, then API, enums/models, config, then any high/medium-risk PR:
+    a changed behaviour behind an unchanged contract is found in the diff, not in the paths)."""
     base = (4 if declared else 0) + 3 * bool(classes.get("contract")) + 3 * bool(classes.get("migration")) + 2 * bool(classes.get("api")) \
         + 2 * bool(classes.get("enum") or classes.get("model")) + bool(classes.get("config"))
-    return base + ({"high": 3, "medium": 1}.get(blast, 0) if base else 0)
+    return base + {"high": 3, "medium": 1}.get(blast, 0)

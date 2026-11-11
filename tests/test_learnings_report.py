@@ -114,3 +114,29 @@ class TestRestrictToRequestedReviewers:
         self._setup(tmp_path, (), {})
         d = load_learnings(tmp_path)
         assert len(d["entries"]) == 4 and d["reviewer_profiles"] == []
+
+
+class TestWhyEmpty:
+    def _md(self, stats):
+        return render_learnings_md({"entries": []}, requested=(), unmatched=[], stats=stats)
+
+    def test_no_comments_at_all(self):
+        assert "no human review comments" in self._md({"prs": 12, "human_comments": 0, "substantive": 0})
+
+    def test_only_trivial_comments(self):
+        assert "approvals, nits" in self._md({"prs": 12, "human_comments": 40, "substantive": 0})
+
+    def test_the_run_failed_for_some_blocks(self):
+        md = self._md({"prs": 500, "human_comments": 900, "substantive": 412, "reviewers": 23, "blocks": 4, "blocks_answered": 1})
+        assert "412 substantive" in md and "23 reviewers" in md and "3 of 4 block(s)" in md and "pr_audit.learnings" in md
+
+    def test_analysed_but_nothing_durable(self):
+        md = self._md({"prs": 5, "human_comments": 9, "substantive": 6, "reviewers": 2, "blocks": 1, "blocks_answered": 1})
+        assert "analysed, but no durable rule" in md
+
+    def test_unknown_stats_keep_the_generic_message(self):
+        assert "No learnings were extracted" in self._md(None)
+
+    def test_a_non_empty_report_says_what_it_is_based_on(self):
+        md = render_learnings_md(DATA, requested=(), unmatched=[], stats={"prs": 30, "substantive": 70, "reviewers": 4})
+        assert "Based on 70 substantive review comments from 4 reviewers on 30 PRs" in md

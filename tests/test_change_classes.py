@@ -59,3 +59,9 @@ def test_high_blast_areas_are_the_ones_that_force_high():
 def test_external_surface_is_contract_public_surface_or_api():
     assert cc.is_external({"contract": ["a"]}) and cc.is_external({"public_surface": ["a"]}) and cc.is_external({"api": ["a"]})
     assert not cc.is_external({"migration": ["a"], "config": ["b"]})
+
+
+def test_only_conventional_database_migration_locations_are_migrations():
+    assert cc.classify_path("db/migrations/001_add_col.py") == ["migration"] and cc.classify_path("db/migrate/20260101_add_col.rb") == ["migration"]
+    assert cc.classify_path("sql/schema.sql") == ["migration"] and "migration" in cc.classify_path("alembic/versions/ab12.py")
+    assert "migration" not in cc.classify_path("src/migration/grafana/importer.ts")   # product code that happens to be named migration

@@ -21,7 +21,7 @@ _RULES: list[tuple[str, re.Pattern]] = [
     ("api", re.compile(r"(?i)(^|/)(api|apis|routes?|routers?|handlers?|controllers?|endpoints?|rest|grpc|rpc|resolvers?)(/|\.[a-z]+$)")),
     ("model", re.compile(r"(?i)(^|/)(models?|entities|entity|dto|dtos|domain|types?)(/|\.[a-z]+$)|(^|/)[^/]*(_model|model_|\.model)\.[a-z]+$")),
     ("enum", re.compile(r"(?i)(^|/)[^/]*(enum|enums|constants?|statuses|status|states?)[^/]*\.(py|go|java|kt|ts|tsx|js|rs|cs|proto|rb|scala|swift)$")),
-    ("migration", re.compile(r"(?i)(^|/)(migrations?|alembic|flyway|liquibase|db/changelog|schema_changes)(/|$)|(^|/)schema\.sql$|\.sql$")),
+    ("migration", re.compile(r"(?i)(^|/)(migrations|alembic|flyway|liquibase|db/migrate|db/changelog|schema_changes)(/|$)|(^|/)schema\.sql$|\.sql$")),   # a "migration/" folder is as often a product feature as a schema change
     ("config", re.compile(r"(?i)(^|/)(config|configs|configuration|settings|flags?|feature[-_]?flags?|defaults?)(/|\.[a-z]+$)|\.(toml|ini|properties|conf|env)$")),
     ("infra", re.compile(r"(?i)(^|/)(\.github/workflows|\.circleci|\.gitlab-ci|jenkins|helm|charts?|k8s|kubernetes|terraform|ansible|deploy|deployment|docker|infra|ops)(/|$)|(^|/)(Dockerfile|Jenkinsfile|docker-compose[^/]*\.ya?ml)$|\.tf$")),
     ("public_surface", re.compile(r"(?i)(^|/)(sdks?|clients?|cli|public|pkg/api)(/|$)")),

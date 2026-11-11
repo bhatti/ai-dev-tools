@@ -29,6 +29,7 @@ import re
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 
+from scripts.common import team_resolver
 from scripts.common.config import get_workspace_dir, load_config, worker_count
 from scripts.common.pr_classify import build_open_pr_dashboard
 from scripts.common.pr_metadata import enrich_pr_full, normalize_pr
@@ -108,6 +109,7 @@ def main() -> None:
         workers = worker_count()
         with ThreadPoolExecutor(max_workers=workers) as pool:
             prs = list(pool.map(_enrich, prs))
+        team_resolver.attach(prs, config)
         enrich_with_signals(prs, tracker_name(tracker), config, workspace=workspace_dir)
 
     now_str = datetime.now(tz=timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
