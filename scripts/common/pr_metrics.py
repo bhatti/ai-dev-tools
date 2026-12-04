@@ -352,9 +352,9 @@ def _r_tasks(pr):
 def _r_major(pr):
     sources = major_sources(pr)
     if sources is None:
-        return ("—", "0", NONE, "CRITICAL/HIGH issues from AI review and from human/bot comments")
+        return ("—", "0", NONE, "P1 issues from AI review and from human/bot comments")
     total = sum(sources.values())
-    return (_major_text(sources), "0", GOOD if total == 0 else BAD, "CRITICAL/HIGH issues from AI review and from human/bot comments")
+    return (_major_text(sources), "0", GOOD if total == 0 else BAD, "P1 issues from AI review and from human/bot comments")
 
 
 NOT_ASSESSED = "Not assessed in this run: no value was reported"
@@ -506,7 +506,7 @@ def aggregate_rows(prs: list[dict]) -> list[tuple[str, str, str, str, str]]:
         bot = sum(_signals(p).get("comments_bot", 0) for p in with_comments)
         rows.append(("Review comments (human · bot)", f"{human} · {bot}", "—", NONE, "Total inline + top-level comments across PRs"))
         major = sum(sum((major_sources(p) or {}).values()) for p in with_comments)
-        rows.append(("Major/critical issues flagged", str(major), "0", GOOD if major == 0 else BAD, "CRITICAL/HIGH from comments and AI review"))
+        rows.append(("Major/critical issues flagged", str(major), "0", GOOD if major == 0 else BAD, "P1 from comments and AI review"))
     with_tasks = ok("tasks")
     if with_tasks:
         total = sum(_signals(p).get("tasks_human", 0) + _signals(p).get("tasks_bot", 0) for p in with_tasks)

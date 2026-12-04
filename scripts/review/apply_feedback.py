@@ -41,7 +41,6 @@ Exit codes: 0=done, 1=error, 3=PAUSE_JOB (waiting for human input)
 from __future__ import annotations
 
 import json
-import os
 import re
 import subprocess
 import sys
@@ -52,11 +51,16 @@ import click
 import requests
 
 from scripts.common.config import get_workspace_dir, load_config
+from scripts.common.severity import ORDER as _SEVERITY_ORDER
 
 # --------------------------------------------------------------------- helpers
 
-_SEVERITY_RANK = {"CRITICAL": 0, "HIGH": 1, "MEDIUM": 2, "LOW": 3}
 _CONFIRM_WORDS = frozenset({"post it", "confirm", "ok", "yes", "send", "lgtm", "ship it", "post"})
+
+
+def _by_severity(findings: list[dict]) -> list[dict]:
+    """Findings ordered P1, P2, P3, QUESTION; a missing or unknown severity raises ValueError."""
+    return sorted(findings, key=lambda f: _SEVERITY_ORDER.index(f["severity"]))
 
 
 def _is_github_url(url: str) -> bool:
@@ -164,14 +168,16 @@ def _format_review_body(findings: dict, edits: str = "") -> str:
     summary = findings.get("summary", "")
     lines: list[str] = [f"## PR Review\n\n**Verdict:** {verdict}\n\n{summary}\n"]
 
-    sorted_findings = sorted(
-        findings.get("findings", []),
-        key=lambda f: _SEVERITY_RANK.get(f.get("severity", "LOW"), 3),
-    )
+    sorted_findings = _by_severity(findings.get("findings", []))
 
     current_severity = None
-    for f in sorted_findings:
-        sev = f.get("severity", "LOW").upper()
+    adjacent_started = False
+    for f in sorted(sorted_findings, key=lambda f: f.get("in_pr") is False):
+        sev = f["severity"]
+        if f.get("in_pr") is False and not adjacent_started:
+            adjacent_started = True
+            current_severity = None
+            lines.append("\n## Adjacent issues (not in this PR)\n")
         if sev != current_severity:
             current_severity = sev
             lines.append(f"\n### {sev}\n")
@@ -226,13 +232,13 @@ def _gh_request_changes(
     for f in findings:
         file_path = f.get("file", "")
         line = f.get("line")
-        if not file_path or not line:
-            continue  # no inline anchor — captured in body instead
+        if not file_path or not line or f.get("in_pr") is False:
+            continue  # no inline anchor (or adjacent issue, not in this PR) — captured in body instead
         try:
             line_int = int(line)
         except (TypeError, ValueError):
             continue
-        comment_body = f"**{f.get('severity','?')}** — {f.get('title','')}\n{f.get('description','')}"
+        comment_body = f"**{f['severity']}** — {f.get('title','')}\n{f.get('description','')}"
         if f.get("fix"):
             comment_body += f"\n_Fix: {f['fix']}_"
         comments.append({"path": file_path, "line": line_int, "body": comment_body})
@@ -286,13 +292,13 @@ def _bb_post_review(
     for f in findings:
         file_path = f.get("file", "")
         line = f.get("line")
-        if not file_path or not line:
+        if not file_path or not line or f.get("in_pr") is False:
             continue
         try:
             line_int = int(line)
         except (TypeError, ValueError):
             continue
-        inline_body = f"**{f.get('severity','?')}** — {f.get('title','')}\n{f.get('description','')}"
+        inline_body = f"**{f['severity']}** — {f.get('title','')}\n{f.get('description','')}"
         if f.get("fix"):
             inline_body += f"\n_Fix: {f['fix']}_"
         inline_resp = requests.post(
@@ -325,10 +331,7 @@ def _verify_findings(findings: dict, workspace: Path, config: dict) -> dict:
         print("[apply_feedback] claude_runner not available — skipping verify", flush=True)
         return findings
 
-    sorted_findings = sorted(
-        findings.get("findings", []),
-        key=lambda f: _SEVERITY_RANK.get(f.get("severity", "LOW"), 3),
-    )
+    sorted_findings = _by_severity(findings.get("findings", []))
 
     # Build a compact list of claims for Claude to verify
     claims = "\n".join(

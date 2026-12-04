@@ -11,11 +11,17 @@ Rules enforced here rather than left to the model:
     PR or issue spells out) that did not execute blocks instead of being replaced by an easier one
   * the baseline must differ from the candidate (comparing a build with itself proves nothing)
   * blocked cases are listed, never counted as passed; all untrusted text is escaped and redacted
+  * Gate 2: an automated case recorded as PASS without the evidence its plan entry calls for (the HTTP codes in the
+    exchange log, a screenshot, the required checkpoints) is rejected: it is inconclusive ("no evidence captured") and
+    the report is Not ready
+  * ``fixed_patterns`` (bug signatures) found in the candidate log are a problem
+  * ``--mode repro`` judges one baseline run: REPRODUCED needs every gating case passed and the defect shown with
+    evidence; a failed or missing gating case is INCONCLUSIVE. A repro report is local: it is never posted to the tracker or the PR
 
 Usage:
     python3 -m scripts.qa.report --plan plan.json --candidate qa-out/candidate/results.jsonl \
         [--mode regression --delta delta.json] [--pr pr-context.json] [--findings findings.json] \
-        [--env-failure qa-out/baseline/env-failure.json]... --target-url URL --out-dir reports \
+        [--env-failure qa-out/baseline/env-failure.json]... [--candidate-log logs/env.log] --target-url URL --out-dir reports \
         [--fail-on blocked|not-ready|concerns] [--embed-evidence] [--failure-patterns patterns.json]
 Evidence files referenced by the results (screenshots, response bodies) are copied, redacted, into
 <out-dir>/evidence/ (replaced on every run). Only files under --evidence-root (default: the directory holding the side folders) are copied.
@@ -32,7 +38,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from scripts.common.report_bundle import collect_evidence, md_cell as _cell, write_bundle
-from scripts.qa import dedup, evidence, model, verdict
+from scripts.qa import dedup, delta as delta_mod, evidence, model, verdict
 
 _IMAGE_SUFFIXES = (".png", ".jpg", ".jpeg", ".gif", ".webp")
 _READINESS_SIGNAL = {"Ready": "DONE", "Ready with concerns": "DONE_WITH_CONCERNS", "Not ready": "DONE_WITH_CONCERNS", "Blocked": "BLOCKED"}
@@ -43,9 +49,13 @@ def _same_url(a: str, b: str) -> bool:
 
 
 def assess(plan: dict, cand_records: list[dict], delta: dict | None, env_failures: list[dict], findings: dict, mode: str = "verify",
-           changed_files: list[str] | None = None, target_url: str = "", baseline_url: str = "") -> dict:
+           changed_files: list[str] | None = None, target_url: str = "", baseline_url: str = "", candidate_log: str = "") -> dict:
     """Compute readiness and the reasons behind it."""
     all_outcomes = model.case_outcomes(cand_records)
+    rejected = evidence.unproven(plan, all_outcomes, cand_records)
+    for cid, why in rejected.items():  # Gate 2: a PASS nothing backs is not a pass
+        all_outcomes[cid] = {**all_outcomes[cid], "outcome": "inconclusive", "messages": [*all_outcomes[cid]["messages"], f"no evidence captured: {why}"]}
+    repro = delta_mod.repro_verdict(plan, cand_records) if mode == "repro" else None
     outcomes, extra = model.split_by_plan(plan, all_outcomes)
     summ = model.summarize(outcomes)
     statuses = {c["id"]: model.ac_status(c["id"], plan, outcomes) for c in plan.get("criteria", []) if c.get("id")}
@@ -68,25 +78,33 @@ def assess(plan: dict, cand_records: list[dict], delta: dict | None, env_failure
     silent = [cid for cid in automated if cid not in all_outcomes]
     if silent:
         problems.append(f"no result was recorded for case(s) {', '.join(silent)}: their test never ran or never reported")
-    skipped = [cid for cid in automated if cid in all_outcomes and all_outcomes[cid]["outcome"] in ("not-run", "inconclusive")]
+    skipped = [cid for cid in automated if cid in all_outcomes and cid not in rejected and all_outcomes[cid]["outcome"] in ("not-run", "inconclusive")]
+    if rejected:
+        problems.append("no evidence captured for case(s) " + "; ".join(f"{cid} ({why})" for cid, why in rejected.items()) + ": a PASS needs recorded evidence")
     if skipped:
         problems.append(f"case(s) {', '.join(skipped)} skipped or inconclusive: a skipped case is not verified")
     required = [c["id"] for c in plan.get("cases", []) if c.get("id") and c.get("required") is True and outcomes[c["id"]]["outcome"] not in ("pass", "fail")]
     blockers += [f"required case {cid} did not execute ({outcomes[cid]['outcome']}): the PR/issue describes this scenario, a similar one cannot stand in" for cid in required]
-    if summ["counts"]["fail"]:
-        problems.append(f"{summ['counts']['fail']} case(s) failed")
-    not_met = [a for a, s in statuses.items() if s == "not met"]
-    if not_met:
-        problems.append(f"criteria not met: {', '.join(not_met)}")
-    if delta and delta["status"] in ("REGRESSION", "NEW_FAILURES", "UNVERIFIED"):
+    if repro:  # the defect failing is the expected result here; the verdict says whether it counts
+        (problems if repro["verdict"] == "INCONCLUSIVE" else concerns if repro["verdict"] == "NOT_REPRODUCED" else []).append(repro["reason"])
+    else:
+        if summ["counts"]["fail"]:
+            problems.append(f"{summ['counts']['fail']} case(s) failed")
+        not_met = [a for a, s in statuses.items() if s == "not met"]
+        if not_met:
+            problems.append(f"criteria not met: {', '.join(not_met)}")
+        hits = model.pattern_hits(plan.get("fixed_patterns"), candidate_log)
+        if hits:
+            problems.append(f"bug signature(s) still in the candidate log: {', '.join(hits)}")
+    if delta and delta["status"] in ("REGRESSION", "NEW_FAILURES", "FIX_NOT_VERIFIED", "UNVERIFIED"):
         problems.append(delta["reason"])
     if delta and delta.get("perf_regressions"):
         problems.append(f"{len(delta['perf_regressions'])} endpoint(s) slower by more than 20%")
     if delta and delta.get("new_log_errors"):
         concerns.append(f"{len(delta['new_log_errors'])} new or increased error pattern(s) in candidate logs")
-    if delta and delta["status"] in ("INCOMPLETE", "PRE_EXISTING"):
+    if delta and delta["status"] in ("INCOMPLETE", "BASELINE_GAP", "PRE_EXISTING"):
         concerns.append(delta["reason"])
-    partial = [a for a, s in statuses.items() if s in ("partial", "unverifiable")]
+    partial = [] if repro else [a for a, s in statuses.items() if s in ("partial", "unverifiable")]  # a repro's criterion is partial by design
     if partial:
         concerns.append(f"criteria partially or not verifiable: {', '.join(partial)}")
     concerns += change_gaps
@@ -103,7 +121,7 @@ def assess(plan: dict, cand_records: list[dict], delta: dict | None, env_failure
     readiness = "Blocked" if blockers else ("Not ready" if problems else ("Ready with concerns" if concerns else "Ready"))
     planned_records = [r for r in cand_records if r["case"] in outcomes]
     return {"readiness": readiness, "blockers": blockers, "problems": problems, "concerns": concerns, "ac_status": statuses,
-            "coverage": cov, "summary": summ, "outcomes": outcomes, "extra": extra,
+            "coverage": cov, "summary": summ, "outcomes": outcomes, "extra": extra, "repro": repro,
             "duplicates": dedup.dedup_failures(outcomes), "exchanges": dedup.dedup_exchanges(planned_records)}
 
 
@@ -122,13 +140,31 @@ def _evidence_links(evidence: dict | None, links: dict[str, str]) -> str:
     return " ".join(parts)
 
 
+def _headline(a: dict) -> str:
+    """Why the verdict is what it is: the reasons, or for a clean run what was verified."""
+    reasons = a["blockers"] + a["problems"] + a["concerns"]
+    return "; ".join(reasons) or (a["repro"]["reason"] if a["repro"] else "every criterion verified, no failures")
+
+
+def _repro_section(plan: dict, a: dict) -> list[str]:
+    """What the bug is and what each step proves, for a baseline-only reproduction."""
+    rows = [c for c in plan.get("cases", []) if c.get("repro_phase")]
+    lines = ["", "## Reproduction (baseline only)", "", f"Verdict: **{a['repro']['verdict'].replace('_', ' ')}**: {_cell(a['repro']['reason'])}", "",
+             "This is a local report: never post it to the tracker or the PR.", "",
+             "| Case | Phase | Gating | Correct behavior | Defect behavior | How to check | Outcome |", "| --- | --- | --- | --- | --- | --- | --- |"]
+    for c in rows:
+        outcome = (a["outcomes"].get(c["id"]) or {}).get("outcome", "not-run")
+        lines.append(f"| {_cell(str(c['id']) + ' ' + str(c.get('title', '')))} | {c['repro_phase']} | {'yes' if c.get('repro_gating') is True else 'no'} | "
+                     f"{_cell(c.get('correct_behavior', ''))} | {_cell(c.get('defect_behavior', ''))} | {_cell(c.get('how_to_check', ''))} | {outcome} |")
+    return lines
+
+
 def render_markdown(plan: dict, assessment: dict, meta: dict, delta: dict | None, findings: dict,
                     links: dict[str, str] | None = None) -> str:
     links = links or {}
     a = assessment
-    reasons = a["blockers"] + a["problems"] + a["concerns"]
     lines = [f"# QA report: {_cell(meta.get('title') or meta.get('ref') or 'local changes')}", "",
-             f"> **{a['readiness'].upper()}**" + (f": {_cell('; '.join(reasons))}" if reasons else ": every criterion verified, no failures"), ""]
+             f"> **{(a['repro'] or {}).get('verdict', a['readiness']).replace('_', ' ').upper()}**: {_cell(_headline(a))}", ""]
     s = a["summary"]
     rows = [("Mode", meta.get("mode", "verify")), ("PR / ref", meta.get("url") or meta.get("ref") or "n/a"),
             ("Criteria source", meta.get("ac_source") or "n/a"), ("Target", meta.get("target_url") or "n/a")]
@@ -144,6 +180,9 @@ def render_markdown(plan: dict, assessment: dict, meta: dict, delta: dict | None
         lines += ["", "## Problem and solution", ""]
         lines += [f"- **Problem:** {_cell(summary['problem'])}"] if summary.get("problem") else []
         lines += [f"- **Solution:** {_cell(summary['solution'])}"] if summary.get("solution") else []
+
+    if a["repro"]:
+        lines += _repro_section(plan, a)
 
     lines += ["", "## Acceptance criteria traceability", "", "| AC | Criterion (verbatim) | Source | Cases | Status |", "| --- | --- | --- | --- | --- |"]
     for c in plan.get("criteria", []):
@@ -163,7 +202,7 @@ def render_markdown(plan: dict, assessment: dict, meta: dict, delta: dict | None
             ev = f"{'; '.join(_tagged(o['messages'][:2], meta.get('failure_patterns')))} ({ev})"
         ev_links = _evidence_links(o.get("evidence") if o else None, links)
         lines.append(f"| {_cell(str(case.get('id', '')) + ' ' + str(case.get('title', '')))} | {_cell(case.get('type', ''))} | "
-                     f"{_cell(', '.join(case.get('ac', [])))} | {_cell(case.get('expected', ''))} | {_cell(case.get('look_for', '')) or 'n/a'} | "
+                     f"{_cell(', '.join(case.get('ac', [])))} | {_cell(case.get('expected', '') + (' Candidate: ' + case['branch_expected'] if case.get('branch_expected') else ''))} | {_cell(case.get('look_for', '')) or 'n/a'} | "
                      f"{outcome}{' (infra)' if o and o['infra'] else ''}{' (required)' if case.get('required') is True else ''} | {_cell(ev)[:300]} {ev_links} |")
 
     shots = []
@@ -234,10 +273,10 @@ def render_markdown(plan: dict, assessment: dict, meta: dict, delta: dict | None
 
 def status_line(assessment: dict, delta: dict | None) -> dict:
     a = assessment
-    reasons = a["blockers"] + a["problems"] + a["concerns"]
     return {"status": "ERROR" if a["readiness"] == "Blocked" else "DONE", "signal": _READINESS_SIGNAL[a["readiness"]],
             "readiness": a["readiness"], "executed": a["summary"]["executed"], "failures": a["summary"]["counts"]["fail"],
-            "delta": delta["status"] if delta else None, "summary": "; ".join(reasons) or "all criteria verified"}
+            "delta": delta["status"] if delta else None, **({"repro": a["repro"]["verdict"]} if a["repro"] else {}),
+            "summary": _headline(a) if a["repro"] else "; ".join(a["blockers"] + a["problems"] + a["concerns"]) or "all criteria verified"}
 
 
 def _evidence_paths(outcomes: dict[str, dict], delta: dict | None) -> list[str]:
@@ -248,16 +287,16 @@ def _evidence_paths(outcomes: dict[str, dict], delta: dict | None) -> list[str]:
 
 
 def write_outputs(plan: dict, cand_records: list[dict], delta: dict | None, env_failures: list[dict], findings: dict, meta: dict,
-                  out_dir: Path, evidence_roots: list[Path] | None = None) -> dict:
+                  out_dir: Path, evidence_roots: list[Path] | None = None, candidate_log: str = "") -> dict:
     a = assess(plan, cand_records, delta, env_failures, findings, meta.get("mode", "verify"), meta.get("changed_files"),
-               meta.get("target_url", ""), meta.get("baseline_url", ""))
+               meta.get("target_url", ""), meta.get("baseline_url", ""), candidate_log)
     evidence.reset(out_dir)
     links = collect_evidence(out_dir, _evidence_paths({**a["outcomes"], **a["extra"]}, delta), evidence_roots or [])
     line = status_line(a, delta)
     result = {**line, "schemaVersion": 1, "verdict": a["readiness"], "problems": verdict.problems(a),
               "exercised": verdict.exercised(plan, a["outcomes"], "candidate"), "duplicates": a["duplicates"],
               "finishedAt": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-              "ac_status": a["ac_status"], "summary_stats": a["summary"], "delta": delta, "meta": {k: v for k, v in meta.items() if k != "failure_patterns"},
+              "ac_status": a["ac_status"], "repro": a["repro"], "summary_stats": a["summary"], "delta": delta, "meta": {k: v for k, v in meta.items() if k != "failure_patterns"},
               "evidence_files": sorted(links.values())}
     write_bundle(out_dir, "QA report", render_markdown(plan, a, meta, delta, findings, links), result)
     if meta.get("embed_evidence"):
@@ -282,7 +321,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--pr", default="", help="pr-context.json from scripts.common.pr_context")
     p.add_argument("--findings", default="")
     p.add_argument("--env-failure", action="append", default=[], help="env-failure.json files; a file that does not exist means the environment started")
-    p.add_argument("--mode", default="verify", choices=["verify", "regression"])
+    p.add_argument("--mode", default="verify", choices=["verify", "regression", "repro"], help="repro: --candidate is the results of the one baseline run")
+    p.add_argument("--candidate-log", default="", help="the candidate's log: a plan's fixed_patterns (bug signatures) must not appear in it")
     p.add_argument("--target-url", default="")
     p.add_argument("--baseline-url", default="")
     p.add_argument("--evidence-root", action="append", default=[])
@@ -306,7 +346,8 @@ def main(argv: list[str] | None = None) -> int:
     meta = {"mode": a.mode, "title": (pr.get("pr") or {}).get("title", ""), "url": (pr.get("pr") or {}).get("url", ""),
             "ref": a.pr, "ac_source": pr.get("ac_source", ""), "changed_files": pr.get("changed_files") or [], "target_url": a.target_url, "baseline_url": a.baseline_url,
             "embed_evidence": a.embed_evidence, "failure_patterns": patterns}
-    line = write_outputs(plan, model.load_jsonl(cand), delta, env_failures, findings, meta, Path(a.out_dir), roots)
+    log = Path(a.candidate_log).read_text(encoding="utf-8", errors="replace") if a.candidate_log and Path(a.candidate_log).exists() else ""
+    line = write_outputs(plan, model.load_jsonl(cand), delta, env_failures, findings, meta, Path(a.out_dir), roots, log)
     print(f"[qa] wrote {a.out_dir}/report.md, report.html, result.json", flush=True)
     print(json.dumps(line))
     return verdict.exit_code(line["readiness"], a.fail_on)

@@ -18,7 +18,7 @@ PLAN = {
 
 def rec(case, outcome, message="", **kw):
     return {"case": case, "outcome": outcome, "message": message, "command": kw.pop("command", "curl -X GET /x"),
-            "observed": kw.pop("observed", "HTTP 200"), "screenshot": kw.pop("screenshot", ""), "infra": kw.pop("infra", False), **kw}
+            "observed": kw.pop("observed", "HTTP 409"), "screenshot": kw.pop("screenshot", f"{case}.png"), "infra": kw.pop("infra", False), **kw}
 
 
 def assess(records, delta=None, env_failures=(), findings=None, plan=PLAN):
@@ -486,3 +486,79 @@ class TestScreenshotsShowTheirOutcome:
         rp.write_outputs(PLAN, [rec("C1", "pass"), rec("C2", "inconclusive", "no expect", screenshot=str(shot))], None, [], {}, {}, out, [tmp_path])
         md = (out / "report.md").read_text()
         assert "C2 (inconclusive)" in md and "(fail)" not in md.split("### Screenshots")[1].split("\n## ")[0]
+
+
+class TestGate2InTheReport:
+    def test_a_pass_with_no_evidence_is_rejected_and_the_report_is_not_ready(self):
+        bare = [rec("C1", "pass", observed="HTTP 0: ", command=""), rec("C2", "pass")]
+        a = assess(bare)
+        assert a["readiness"] == "Not ready" and any("no evidence captured for case(s) C1" in p for p in a["problems"])
+        assert a["outcomes"]["C1"]["outcome"] == "inconclusive" and a["ac_status"]["AC1"] == "unverifiable"
+        assert not any("skipped or inconclusive" in p for p in a["problems"])  # one reason, not two
+
+    def test_missing_checkpoints_make_it_not_ready(self):
+        plan = {**PLAN, "cases": [{**PLAN["cases"][0], "required_checkpoints": ["item_count"]}, PLAN["cases"][1]]}
+        a = assess([rec("C1", "pass"), rec("C2", "pass")], plan=plan)
+        assert a["readiness"] == "Not ready" and any("item_count" in p for p in a["problems"])
+        assert assess([rec("C1", "pass", message="item_count=2"), rec("C2", "pass")], plan=plan)["readiness"] == "Ready"
+
+    def test_fixed_patterns_in_the_candidate_log_are_a_problem(self):
+        plan = {**PLAN, "fixed_patterns": [r"NullPointer\w+"]}
+        recs = [rec("C1", "pass"), rec("C2", "pass")]
+        assert rp.assess(plan, recs, None, [], {}, candidate_log="ok\nNullPointerException at x")["problems"] == ["bug signature(s) still in the candidate log: NullPointer\\w+"]
+        assert rp.assess(plan, recs, None, [], {}, candidate_log="all fine")["readiness"] == "Ready"
+
+    def test_branch_expected_is_shown_beside_the_expected_result(self):
+        plan = {**PLAN, "cases": [{**PLAN["cases"][0], "branch_expected": "rejected with 409"}, PLAN["cases"][1]]}
+        md = rp.render_markdown(plan, assess([rec("C1", "pass"), rec("C2", "pass")], plan=plan), {}, None, {})
+        assert "Candidate: rejected with 409" in md
+
+    def test_delta_statuses_of_a_fix_check(self):
+        recs = [rec("C1", "pass"), rec("C2", "pass")]
+        not_verified = {"status": "FIX_NOT_VERIFIED", "reason": "still broken", "cases": [], "counts": {}}
+        gap = {"status": "BASELINE_GAP", "reason": "accepted gap", "cases": [], "counts": {}}
+        assert "still broken" in assess(recs, not_verified)["problems"]
+        a = assess(recs, gap)
+        assert a["readiness"] == "Ready with concerns" and "accepted gap" in a["concerns"]
+
+
+REPRO_PLAN = {
+    "criteria": [{"id": "AC1", "text": "login works after upgrade", "source": "issue:X-9"}],
+    "cases": [{"id": "S1", "type": "API", "ac": ["AC1"], "title": "control", "expected": "200", "repro_phase": "control", "repro_gating": True,
+               "correct_behavior": "login 200 before the bug", "defect_behavior": "n/a", "how_to_check": "GET /login"},
+              {"id": "S2", "type": "API", "ac": ["AC1"], "title": "defect", "expected": "200", "repro_phase": "defect",
+               "correct_behavior": "login 200", "defect_behavior": "login 500", "how_to_check": "GET /login after upgrade"}]}
+
+
+class TestReproMode:
+    def run(self, outcome1, outcome2, observed2="HTTP 500: boom"):
+        records = [rec("S1", outcome1, observed="HTTP 200: ok"), rec("S2", outcome2, observed=observed2)]
+        return rp.assess(REPRO_PLAN, records, None, [], {}, mode="repro")
+
+    def test_reproduced_is_ready_and_the_expected_failure_is_not_a_problem(self):
+        a = self.run("pass", "fail")
+        assert a["repro"]["verdict"] == "REPRODUCED" and a["readiness"] == "Ready" and a["problems"] == []
+
+    def test_a_failed_control_is_inconclusive_and_not_ready(self):
+        a = self.run("fail", "fail")
+        assert a["repro"]["verdict"] == "INCONCLUSIVE" and a["readiness"] == "Not ready" and any("gating" in p for p in a["problems"])
+
+    def test_the_defect_passing_is_a_concern(self):
+        a = self.run("pass", "pass", "HTTP 200: ok")
+        assert a["repro"]["verdict"] == "NOT_REPRODUCED" and a["readiness"] == "Ready with concerns"
+
+    def test_report_carries_the_story_the_verdict_and_the_never_post_rule(self, tmp_path):
+        records = [rec("S1", "pass", observed="HTTP 200: ok"), rec("S2", "fail", observed="HTTP 500: boom")]
+        line = rp.write_outputs(REPRO_PLAN, records, None, [], {}, {"mode": "repro"}, tmp_path)
+        md = (tmp_path / "report.md").read_text()
+        assert "> **REPRODUCED**" in md and "## Reproduction (baseline only)" in md
+        assert "login 500" in md and "GET /login after upgrade" in md and "never post it to the tracker or the PR" in md
+        assert line["repro"] == "REPRODUCED" and json.loads((tmp_path / "result.json").read_text())["repro"]["verdict"] == "REPRODUCED"
+
+    def test_cli_repro_mode(self, tmp_path, capsys):
+        plan, res = tmp_path / "plan.json", tmp_path / "baseline" / "results.jsonl"
+        plan.write_text(json.dumps(REPRO_PLAN))
+        res.parent.mkdir()
+        res.write_text("\n".join(json.dumps(r) for r in [rec("S1", "pass", observed="HTTP 200: ok"), rec("S2", "fail", observed="HTTP 500: x")]))
+        assert rp.main(["--mode", "repro", "--plan", str(plan), "--candidate", str(res), "--out-dir", str(tmp_path / "reports")]) == 0
+        assert json.loads(capsys.readouterr().out.splitlines()[-1])["repro"] == "REPRODUCED"

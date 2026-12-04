@@ -252,6 +252,13 @@ export BASE_BRANCH=develop
 Precedence, first match wins: per-run `--model <alias|id>` (Slack `skill ... --model high`) or the `AiModel` job parameter > `AI_MODEL` on the job > `AI_MODEL_TIER` (`low`, `default`, `high`) > the file's `default`. A name that is neither an alias in the file nor a full model id fails the job at start-up with the list of valid aliases.
 
 
+## Guard rail
+
+| Variable | Meaning |
+|----------|---------|
+| `YGS_GUARD` | `0` disables the PreToolUse guard hook that task pods install into `~/.claude/settings.json`. Default on. Not installed outside a pod (no `/app`). |
+| `YGS_GUARD_POLICY` | Trusted policy file the hook reads instead of the cloned repo's `.ygs/guard.json`. Set by the pod setup; see [Guard rail](guard.md). |
+
 ## Credentials in ai-skill pods
 
 Credentials reach every `ai-skill` task as environment variables from the `ai-dev-credentials` Kubernetes secret (`env_from`), created by `deploy-ai-workflows.sh --create-k8s-secret`. The secret holds the tracker, Slack, Anthropic and SSH credentials, plus whatever you add:

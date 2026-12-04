@@ -257,9 +257,8 @@ def _emit_test_health_insights(
 
 from scripts.common.pr_metrics import RISK_EMOJI as _RISK_EMOJI, STACKED_COLUMNS, age_days, build_pr_table as _build_pr_table, build_single_pr_metrics as _build_single_pr_metrics
 from scripts.common.pr_signals import read_cached as _read_signals
-from scripts.common.severity import count_findings as _count_findings
+from scripts.common.severity import EMOJI as _SEV_EMOJI, ORDER as _SEV_ORDER, count_findings as _count_findings
 from scripts.common.pr_classify import (
-    HIGH_BLAST_CATEGORIES as _HIGH_BLAST_CATEGORIES,
     build_category_breakdown as _build_category_breakdown_shared,
     build_work_type_distribution as _build_work_type_distribution_shared,
     build_metrics_dashboard as _build_metrics_dashboard,
@@ -848,9 +847,10 @@ def _build_report(workspace: Path, pr_number: str, title: str) -> tuple[str, dic
         design_metrics = (findings_full or {}).get("design_metrics", {})
         review_summary = (findings_full or {}).get("summary", "") or _rv.get("summary", "")
         verdict_emoji = {"DONE": "✅", "DONE_WITH_CONCERNS": "⚠️", "BLOCKED": "🚫", "APPROVE": "✅", "REQUEST_CHANGES": "🔄", "COMMENT": "💬"}.get(verdict, "📋")
-        _SEV_EMOJI = {"critical": "🔴", "high": "🟠", "medium": "🟡", "low": "🔵", "info": "ℹ️"}
         sev_counts = _count_findings(all_findings)
-        sev_summary = ", ".join(f"{sev_counts[lvl]} {lvl}" for lvl in ("critical", "high", "medium", "low") if sev_counts[lvl])
+        sev_summary = ", ".join(f"{sev_counts[key]} {label}" for key, label in (("p1", "P1"), ("p2", "P2"), ("p3", "P3"), ("questions", "QUESTION")) if sev_counts[key])
+        all_findings = sorted(all_findings, key=lambda f: (f.get("in_pr") is False, _SEV_ORDER.index(f["severity"])))
+        adjacent = len(all_findings) - sev_counts["total"]
         sections.append("## Review Findings")
         sections.append("")
         if review_summary:
@@ -860,7 +860,8 @@ def _build_report(workspace: Path, pr_number: str, title: str) -> tuple[str, dic
             sections.append("✅ No issues found")
         else:
             sections.append(f"{verdict_emoji} **{verdict}** — {len(all_findings)} finding(s)"
-                            + (f" ({sev_summary})" if sev_summary else ""))
+                            + (f" ({sev_summary})" if sev_summary else "")
+                            + (f", {adjacent} adjacent (not in this PR)" if adjacent else ""))
         sections.append("")
 
         # Design Quality Metrics table — emitted before the detailed findings list
@@ -870,7 +871,7 @@ def _build_report(workspace: Path, pr_number: str, title: str) -> tuple[str, dic
             sections.append("| Severity | Confidence | File | Summary |")
             sections.append("|----------|------------|------|---------|")
             for f in all_findings[:20]:
-                sev = f.get("severity", "info").lower()
+                sev = f["severity"] + (" (adjacent)" if f.get("in_pr") is False else "")
                 conf = f.get("confidence", "")
                 conf_cell = f"_{conf}_" if conf else ""
                 fpath = f.get("file", "")
@@ -879,22 +880,22 @@ def _build_report(workspace: Path, pr_number: str, title: str) -> tuple[str, dic
                 title = f.get("title", f.get("summary", f.get("short_summary", "")))
                 if len(title) > 100:
                     title = title[:97] + "..."
-                sections.append(f"| {_SEV_EMOJI.get(sev,'')}{sev} | {conf_cell} | {loc} | {title} |")
+                sections.append(f"| {_SEV_EMOJI[f['severity']]} {sev} | {conf_cell} | {loc} | {title} |")
             if len(all_findings) > 20:
                 sections.append(f"| ... | | | {len(all_findings) - 20} more findings in findings.json |")
             sections.append("")
 
             # Detailed findings with description + fix for each
             for f in all_findings:
-                sev = f.get("severity", "info").lower()
+                sev = f["severity"] + (" (adjacent)" if f.get("in_pr") is False else "")
                 conf = f.get("confidence", "")
                 conf_txt = f" _(confidence: {conf})_" if conf else ""
-                sem = _SEV_EMOJI.get(sev, "•")
+                sem = _SEV_EMOJI[f["severity"]]
                 title = f.get("title", f.get("summary", ""))
                 fpath = f.get("file", "")
                 line = f.get("line", "")
                 loc = f" — `{fpath}:{line}`" if fpath and line else (f" — `{fpath}`" if fpath else "")
-                sections.append(f"### {sem} {sev.upper()}{conf_txt} — {title}{loc}")
+                sections.append(f"### {sem} {sev}{conf_txt} — {title}{loc}")
                 desc = f.get("description", "")
                 if desc:
                     sections.append("")
@@ -906,16 +907,16 @@ def _build_report(workspace: Path, pr_number: str, title: str) -> tuple[str, dic
                 sections.append("")
 
         ctx["REVIEW_VERDICT"] = verdict
-        ctx["REVIEW_FINDINGS_COUNT"] = str(len(all_findings))
-        ctx["REVIEW_CRITICAL"] = str(sev_counts.get("critical", 0))
-        ctx["REVIEW_HIGH"] = str(sev_counts.get("high", 0))
+        ctx["REVIEW_FINDINGS_COUNT"] = str(sev_counts["total"])
+        ctx["REVIEW_P1"] = str(sev_counts["p1"])
+        ctx["REVIEW_P2"] = str(sev_counts["p2"])
 
     sections = gate_sections  # gate decision block
     gate = _read_json(workspace / "gate_result.json")
     if gate:
         needs = gate.get("needs_approval", False)
         reason = gate.get("reason", "")
-        has_critical = gate.get("has_critical_findings", False)
+        has_p1 = gate.get("has_p1_findings", False)
         findings_count = gate.get("findings_count", 0)
         emoji = "🚦" if needs else "✅"
         action = "**Human approval required** before merge" if needs else "**Safe to merge**"
@@ -927,7 +928,7 @@ def _build_report(workspace: Path, pr_number: str, title: str) -> tuple[str, dic
         sections.append("|-------|-------|")
         sections.append(f"| Needs approval | {needs} |")
         sections.append(f"| Reason | {reason} |")
-        sections.append(f"| Critical findings | {has_critical} |")
+        sections.append(f"| P1 findings | {has_p1} |")
         sections.append(f"| Total findings | {findings_count} |")
         sections.append("")
         ctx["GATE_APPROVAL"] = str(needs).lower()

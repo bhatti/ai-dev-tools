@@ -27,19 +27,27 @@ from scripts.common.config import get_workspace_dir, load_config
 from scripts.common.design_metrics import render_design_metrics_table
 from scripts.common.pr_metrics import REVIEW_ROWS, build_single_pr_metrics
 from scripts.common.pr_signals import collect_signals
-from scripts.common.severity import count_findings
+from scripts.common.severity import EMOJI as _SEVERITY_EMOJI, ORDER as _SEVERITY_ORDER, count_findings
 from scripts.mq._shared import apply_repo_override, parse_pr_ref, resolve_tracker
 from scripts.common.report_renderer import render_simple_html
 from scripts.common.report_utils import write_report
 from scripts.common.slack_format import build_artifact_links
 from scripts.standup.slack_client import upload_file as _slack_upload_file
 
-_SEVERITY_EMOJI = {
-    "CRITICAL": "🔴",
-    "HIGH": "🟠",
-    "MEDIUM": "🟡",
-    "LOW": "🔵",
-}
+def _split(finding_list: list[dict]) -> tuple[list[dict], list[dict]]:
+    """(in-PR findings, adjacent findings), each ordered P1, P2, P3, QUESTION; an unknown severity raises ValueError."""
+    for f in finding_list:
+        if f.get("severity") not in _SEVERITY_ORDER:
+            raise ValueError(f"unknown finding severity {f.get('severity')!r}; allowed: {', '.join(_SEVERITY_ORDER)}")
+    ordered = sorted(finding_list, key=lambda f: _SEVERITY_ORDER.index(f["severity"]))
+    return [f for f in ordered if f.get("in_pr") is not False], [f for f in ordered if f.get("in_pr") is False]
+
+
+def _location(f: dict) -> str:
+    if not f.get("file"):
+        return ""
+    return f" — `{f['file']}`" + (f":{f['line']}" if f.get("line") else "")
+
 
 _VERDICT_EMOJI = {"APPROVE": "✅", "REQUEST_CHANGES": "🔄", "COMMENT": "💬"}
 
@@ -71,26 +79,25 @@ def render_report_md(findings: dict, metrics_pr: dict | None = None) -> str:
     # Design Quality Metrics table — emitted before findings when present
     lines += render_design_metrics_table(findings.get("design_metrics", {}))
 
+    in_pr, adjacent = _split(finding_list)
     if finding_list:
-        lines += ["## Findings", ""]
-        for severity in ("CRITICAL", "HIGH", "MEDIUM", "LOW"):
-            for f in finding_list:
-                if f.get("severity", "").upper() != severity:
-                    continue
-                sem = _SEVERITY_EMOJI.get(severity, "•")
-                loc = ""
-                if f.get("file"):
-                    loc = f" — `{f['file']}`"
-                    if f.get("line"):
-                        loc += f":{f['line']}"
+        for heading, group in (("## Findings", in_pr), ("## Adjacent issues (not in this PR)", adjacent)):
+            if not group:
+                continue
+            lines += [heading, ""]
+            for f in group:
+                severity = f["severity"]
                 conf = f.get("confidence", "")
                 conf_txt = f" _(confidence: {conf})_" if conf else ""
-                lines.append(f"### {sem} {severity}{conf_txt} — {f.get('title', '(untitled)')}{loc}")
+                lines.append(f"### {_SEVERITY_EMOJI[severity]} {severity}{conf_txt} — {f.get('title', '(untitled)')}{_location(f)}")
                 if f.get("description"):
-                    lines.append(f"")
-                    lines.append(f.get("description", ""))
+                    lines.append("")
+                    lines.append(f["description"])
+                if f.get("evidence"):
+                    lines.append("")
+                    lines.append(f"**Evidence:** {f['evidence']}")
                 if f.get("fix"):
-                    lines.append(f"")
+                    lines.append("")
                     lines.append(f"**Fix:** {f['fix']}")
                 lines.append("")
     elif not findings.get("design_metrics"):
@@ -153,25 +160,16 @@ def _build_slack_text(findings: dict) -> str:
         lines += ["", summary]
 
     if finding_list:
-        lines += ["", "*Findings:*"]
-        prev_severity = None
-        for severity in ("CRITICAL", "HIGH", "MEDIUM", "LOW"):
-            sev_findings = [f for f in finding_list if f.get("severity", "").upper() == severity]
-            if not sev_findings:
+        in_pr, adjacent = _split(finding_list)
+        for heading, group in (("*Findings:*", in_pr), ("*Adjacent issues (not in this PR):*", adjacent)):
+            if not group:
                 continue
-            if prev_severity is not None:
-                lines.append("")
-            prev_severity = severity
-            for f in sev_findings:
-                sem = _SEVERITY_EMOJI.get(severity, "•")
-                loc = ""
-                if f.get("file"):
-                    loc = f" — `{f['file']}`"
-                    if f.get("line"):
-                        loc += f":{f['line']}"
+            lines += ["", heading]
+            for f in group:
+                severity = f["severity"]
                 conf = f.get("confidence", "")
                 conf_txt = f" _(confidence: {conf})_" if conf else ""
-                lines.append(f"{sem} *{severity}*{conf_txt} — {f.get('title', '(untitled)')}{loc}")
+                lines.append(f"{_SEVERITY_EMOJI[severity]} *{severity}*{conf_txt} — {f.get('title', '(untitled)')}{_location(f)}")
                 desc = (f.get("description") or "").strip()
                 if desc:
                     if len(desc) > _SLACK_DESC_MAX:

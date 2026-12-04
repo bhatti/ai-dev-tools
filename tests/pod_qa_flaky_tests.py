@@ -5,8 +5,8 @@ real pod (local scripts copied over the image), with no LLM involved:
 
     PYTHONPATH=. python3 tests/test_pod_functional.py --tests flaky-pipeline,qa-verify-url,qa-regression-url
 
-Names: flaky-pipeline, qa-pr-context-gh, qa-pr-context-bb, qa-verify-url, qa-regression-url, qa-worktree-env,
-       qa-docker-preflight-no-daemon, qa-regression-docker, skill-dind-real and skill-dind-kind-import (real docker:dind sidecar), qa-skills-load.
+Names: flaky-pipeline, qa-pr-context-gh, qa-pr-context-bb, qa-verify-url, qa-regression-url, qa-repro-url, qa-repro-inconclusive,
+       qa-worktree-env, qa-docker-preflight-no-daemon, qa-regression-docker, skill-dind-real and skill-dind-kind-import (real docker:dind sidecar), qa-skills-load.
 """
 
 from __future__ import annotations
@@ -28,7 +28,7 @@ NEW_SCRIPTS = [
     "scripts/flaky/__init__.py", "scripts/flaky/detect_runner.py", "scripts/flaky/identify.py", "scripts/flaky/rerun.py",
     "scripts/flaky/classify.py", "scripts/flaky/bisect_polluter.py", "scripts/flaky/report.py",
     "scripts/qa/__init__.py", "scripts/qa/model.py", "scripts/qa/delta.py", "scripts/qa/report.py", "scripts/qa/dedup.py", "scripts/qa/verdict.py",
-    "scripts/qa/evidence.py", "scripts/common/text_utils.py",
+    "scripts/qa/evidence.py", "scripts/qa/run_common.py", "scripts/common/text_utils.py",
     "scripts/qa/env_manager.py", "scripts/qa/ui_runner.py", "scripts/qa/helpers.sh",
     "scripts/common/report_renderer.py", "scripts/common/report_utils.py", "scripts/common/bitbucket_api.py",
     "scripts/analyze/pr_fetcher.py", "scripts/common/config.py", "scripts/skill/run_skill.py", "scripts/skill/flags.py",
@@ -69,15 +69,16 @@ ThreadingHTTPServer(("127.0.0.1", int(sys.argv[1])), H).serve_forever()
 '''
 
 PLAN = {
+    "summary": {"problem": "carts accept unlimited items", "solution": "an over-limit cart is rejected with 409 and a banner"},
     "criteria": [{"id": "AC1", "text": "Listing items keeps working", "source": "pr_description"},
                  {"id": "AC2", "text": "The API rejects over-limit carts with 409", "source": "issue:SHOP-1"},
                  {"id": "AC3", "text": "The UI shows 'Cart limit reached'", "source": "issue:SHOP-1"}],
     "cases": [
-        {"id": "C1", "ac": ["AC1"], "type": "API", "title": "list items", "expected": "200"},
-        {"id": "C2", "ac": ["AC2"], "type": "API", "title": "limit check", "expected": "409"},
+        {"id": "C1", "ac": ["AC1"], "type": "API", "title": "list items", "expected": "200", "evidence_apis": ["GET /api/x"]},
+        {"id": "C2", "ac": ["AC2"], "type": "API", "title": "limit check", "expected": "409", "evidence_apis": ["GET /api/x"]},
         {"id": "C3", "ac": ["AC3"], "type": "UI", "title": "limit banner", "expected": "banner visible", "look_for": "banner under the cart"},
-        {"id": "C4", "ac": ["AC1"], "type": "API", "title": "health", "expected": "200"},
-        {"id": "C5", "ac": ["AC2"], "type": "API", "title": "create item", "expected": "201", "mutating": True},
+        {"id": "C4", "ac": ["AC1"], "type": "API", "title": "health", "expected": "200", "evidence_apis": ["GET /api/x"]},
+        {"id": "C5", "ac": ["AC2"], "type": "API", "title": "create item", "expected": "201", "evidence_apis": ["GET /api/x"], "mutating": True},
     ],
 }
 API_TESTS = r'''
@@ -94,6 +95,44 @@ bash /workspace/qa/api-tests.sh
 python3 -m scripts.qa.ui_runner --spec /workspace/qa/ui-spec.json --out-dir "$QA_OUT"
 python3 -c "import os; open(os.environ['QA_OUT'] + '/seen-env.txt', 'w').write(str(os.environ.get('GH_TOKEN')) + ' ' + str(os.environ.get('QA_BASE_URL')))"
 """
+
+# A bug reproduction: the baseline answers 500 for a total the control path computes fine; two instances stand in for a
+# healthy baseline (REPRODUCED) and one whose control is broken (INCONCLUSIVE).
+REPRO_APP = r'''
+import json, os, sys
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+CONTROL_BROKEN = os.environ.get("CONTROL_BROKEN") == "1"
+class H(BaseHTTPRequestHandler):
+    def log_message(self, *a): pass
+    def _send(self, code, body):
+        data = json.dumps(body).encode()
+        self.send_response(code); self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data))); self.end_headers(); self.wfile.write(data)
+    def do_GET(self):
+        if self.path == "/": self._send(200, {"ok": True})
+        elif self.path == "/api/health": self._send(503 if CONTROL_BROKEN else 200, {"ok": not CONTROL_BROKEN})
+        elif self.path == "/api/total?items=3": self._send(500, {"error": "total overflow"})
+        else: self._send(404, {"error": "not found"})
+ThreadingHTTPServer(("127.0.0.1", int(sys.argv[1])), H).serve_forever()
+'''
+REPRO_PLAN = {
+    "summary": {"problem": "the cart total of 3 items fails with 500", "solution": "the total is returned with 200"},
+    "criteria": [{"id": "AC1", "text": "The cart total of 3 items is returned", "source": "issue:SHOP-9"}],
+    "cases": [
+        {"id": "S1", "ac": ["AC1"], "type": "API", "title": "service is healthy", "expected": "200", "evidence_apis": ["GET /api/health"],
+         "repro_phase": "control", "repro_gating": True, "correct_behavior": "health answers 200", "defect_behavior": "n/a",
+         "how_to_check": "curl /api/health"},
+        {"id": "S2", "ac": ["AC1"], "type": "API", "title": "total of 3 items", "expected": "200", "evidence_apis": ["GET /api/total?items=3"],
+         "repro_phase": "defect", "correct_behavior": "200 with the total", "defect_behavior": "500 total overflow",
+         "how_to_check": "curl /api/total?items=3"},
+    ],
+}
+REPRO_TESTS = r'''
+source /app/scripts/qa/helpers.sh
+qa_case S1; api_call GET /api/health; check_http 200 "health"
+qa_case S2; api_call GET "/api/total?items=3"; check_http 200 "total of 3 items"
+qa_summary
+'''
 
 FORMICARY_DIR = Path(os.environ.get("FORMICARY_DIR", Path(__file__).resolve().parents[2] / "formicary"))
 
@@ -351,6 +390,61 @@ python3 -m scripts.qa.env_manager run --kind url --url http://127.0.0.1:1 --read
                 return bad
         return h._pass(result, "one wrapper for API + real-Chromium UI; mutation blocked; smoke kept out of the verdict; platform token hidden from the test command; unreachable env -> exit 3")
 
+    def _repro_run(base_env, name: str, port: int, app_env: str, checks: str, expected: dict[str, str]):
+        """One baseline-only reproduction: take the directory, gate the plan, run through the wrapper, report in repro mode."""
+        result = h.TestResult(name)
+        env = dict(base_env)
+        with h.pod_fixture(name) as pod:
+            stage(pod, "/workspace/qa/repro_app.py", REPRO_APP, env)
+            stage(pod, "/workspace/qa/repro-plan.json", json.dumps(REPRO_PLAN), env)
+            stage(pod, "/workspace/qa/repro-tests.sh", REPRO_TESTS, env)
+            step = h.exec_step(pod, "repro", rf'''
+cd /app; Q=/workspace/qa; rm -rf $Q/rout $Q/rreports
+{app_env} python3 $Q/repro_app.py {port} 2>/dev/null & APP=$!
+trap 'kill $APP 2>/dev/null' EXIT
+python3 -m scripts.qa.run_common begin --out-dir $Q/rout; echo "::add-task-context BEGIN_RC::$?"
+python3 -m scripts.qa.run_common begin --out-dir $Q/rout > /dev/null; echo "::add-task-context SECOND_RUN_RC::$?"
+python3 -m scripts.qa.model $Q/repro-plan.json --url http://127.0.0.1:{port} --repro --tests $Q/repro-tests.sh > /dev/null; echo "::add-task-context FITNESS_RC::$?"
+python3 -m scripts.qa.env_manager run --kind url --url http://127.0.0.1:{port} --side baseline --out-dir $Q/rout -- bash $Q/repro-tests.sh > /dev/null
+python3 -m scripts.qa.report --mode repro --plan $Q/repro-plan.json --candidate $Q/rout/baseline/results.jsonl --target-url http://127.0.0.1:{port} --out-dir $Q/rreports | tail -1 > $Q/repro-status.json
+{checks}
+''', env, timeout=240)
+            result.steps.append(step)
+            bad = markers_ok(result, step, {"BEGIN_RC": "0", "SECOND_RUN_RC": "3", "FITNESS_RC": "0", **expected})
+            if bad:
+                return bad
+        return result
+
+    def test_qa_repro_url(base_env):
+        result = _repro_run(base_env, "qa-repro-url", 18086, "", r'''
+python3 -m scripts.qa.run_common end --out-dir $Q/rout
+python3 - <<'PYEOF'
+import json
+Q = "/workspace/qa"
+status = json.load(open(Q + "/repro-status.json"))
+print("::add-task-context REPRO::" + status["repro"])
+print("::add-task-context READINESS::" + status["readiness"])
+md = open(Q + "/rreports/report.md").read()
+print("::add-task-context STORY::" + str("500 total overflow" in md and "curl /api/total?items=3" in md))
+print("::add-task-context NEVER_POST::" + str("never post it to the tracker or the PR" in md))
+PYEOF
+''', {"REPRO": "REPRODUCED", "READINESS": "Ready", "STORY": "True", "NEVER_POST": "True"})
+        return result if result.message else h._pass(result, "baseline-only repro: gated plan, one wrapper, control passes and the 500 shows with evidence -> REPRODUCED; a second run in the directory is refused")
+
+    def test_qa_repro_inconclusive(base_env):
+        result = _repro_run(base_env, "qa-repro-inconclusive", 18087, "CONTROL_BROKEN=1", r'''
+python3 -m scripts.qa.run_common fail --out-dir $Q/rout --reason "control case S1 failed on the baseline"
+python3 - <<'PYEOF'
+import json, os
+Q = "/workspace/qa"
+status = json.load(open(Q + "/repro-status.json"))
+print("::add-task-context REPRO::" + status["repro"])
+print("::add-task-context READINESS::" + status["readiness"])
+print("::add-task-context FAILURE_JSON::" + str("S1" in json.load(open(Q + "/rout/failure.json"))["reason"] and not os.path.exists(Q + "/rout/.lock")))
+PYEOF
+''', {"REPRO": "INCONCLUSIVE", "READINESS": "Not ready", "FAILURE_JSON": "True"})
+        return result if result.message else h._pass(result, "a failing control makes the repro INCONCLUSIVE (never REPRODUCED); an aborted run leaves failure.json and releases the lock")
+
     def test_qa_regression_url(base_env):
         result = h.TestResult("qa-regression-url")
         env = dict(base_env)
@@ -464,7 +558,7 @@ echo "::add-task-context FOREIGN_CONTAINERS::$(docker ps -a --filter name=qa-for
         return h._pass(result, "real docker:dind sidecar: image started natively with auto-detected port (no forced platform), tests ran, containers removed, delta CLEAN; an image of another architecture is BLOCKED with an explanation")
 
     def test_skill_dind_kind_import(base_env):
-        """What `bleat hedge install` / `kind load` do: docker save | ctr images import into a kind node, with a multi-arch image."""
+        """What loading an image into a local kind cluster does: docker save | ctr images import into a kind node, with a multi-arch image."""
         result = h.TestResult("skill-dind-kind-import")
         env = dict(base_env, DOCKER_HOST="tcp://localhost:2375")
         with dind_pod("skill-dind-kind") as pod:
@@ -648,7 +742,7 @@ python3 - <<'PYEOF'
 from scripts.adhoc.run_skill import _load_skill_md
 qa = _load_skill_md("ygs-qa") or ""
 fl = _load_skill_md("ygs-flaky-test") or ""
-print("::add-task-context QA_LOADED::" + str("Regression mode" in qa and "scripts.qa.report" in qa))
+print("::add-task-context QA_LOADED::" + str("Regression mode" in qa and "Repro mode" in qa and "scripts.qa.report" in qa))
 print("::add-task-context FLAKY_LOADED::" + str("Rerun with evidence" in fl and "scripts.flaky.rerun" in fl))
 import re, importlib
 mods = set(re.findall(r"python3 -m (scripts\.[\w.]+)", qa + fl))
@@ -670,6 +764,8 @@ python3 -m scripts.qa.env_manager --help > /dev/null && echo "::add-task-context
         "qa-pr-context-bb": test_pr_context_bb,
         "qa-verify-url": test_qa_verify_url,
         "qa-regression-url": test_qa_regression_url,
+        "qa-repro-url": test_qa_repro_url,
+        "qa-repro-inconclusive": test_qa_repro_inconclusive,
         "qa-docker-preflight-no-daemon": test_docker_preflight_no_daemon,
         "qa-worktree-env": test_qa_worktree_env,
         "qa-regression-docker": test_qa_regression_docker,

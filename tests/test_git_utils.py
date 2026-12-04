@@ -8,7 +8,7 @@ import subprocess
 import time
 
 from scripts.common.git_utils import (
-    _git_env,
+    git_env,
     _run_git,
     _slug,
     commit_all,
@@ -275,15 +275,15 @@ class TestNormalizeRepoWebUrl:
         assert result == {"url": "https://example.com/my/repo.git"}
 
 
-# ── _git_env / _run_git (shared helpers) ──────────────────────────────────────
+# ── git_env / _run_git (shared helpers) ──────────────────────────────────────
 
 class TestSharedGitHelpers:
     def test_git_env_disables_terminal_prompt(self):
-        env = _git_env()
+        env = git_env()
         assert env["GIT_TERMINAL_PROMPT"] == "0"
 
     def test_git_env_extra_keys_merged(self):
-        env = _git_env({"MY_VAR": "val"})
+        env = git_env({"MY_VAR": "val"})
         assert env["MY_VAR"] == "val"
         assert env["GIT_TERMINAL_PROMPT"] == "0"
 

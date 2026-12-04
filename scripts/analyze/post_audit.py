@@ -20,7 +20,6 @@ from __future__ import annotations
 import json
 import re
 import sys
-from pathlib import Path
 
 from scripts.common.config import get_workspace_dir, load_config
 from scripts.common.slack_format import build_artifact_links, build_md_report_header, format_for_slack, is_full_report
@@ -55,14 +54,14 @@ def main() -> None:
     full_report_text = full_path.read_text(encoding="utf-8")
 
     # --- Read finding counts from JSON ---
-    critical_count = 0
-    high_count = 0
+    p1_count = 0
+    p2_count = 0
     findings_path = reports_dir / "audit_findings.json"
     if findings_path.exists():
         try:
             findings = json.loads(findings_path.read_text(encoding="utf-8"))
-            critical_count = findings.get("critical_count", 0)
-            high_count = findings.get("high_count", 0)
+            p1_count = findings.get("p1_count", 0)
+            p2_count = findings.get("p2_count", 0)
             repo = findings.get("repo", "")
             branch = findings.get("branch", "")
             commits = findings.get("commits_analyzed", "?")
@@ -92,7 +91,7 @@ def main() -> None:
         + (f" @ {branch}" if branch else "")
         + f" ({commits} commits)"
         + commit_range
-        + f"\n*{critical_count} critical · {high_count} high*"
+        + f"\n*{p1_count} P1 · {p2_count} P2*"
         + artifact_link
         + "\n\n"
     )
@@ -101,7 +100,7 @@ def main() -> None:
     meta: list[str] = [f"**{commits} commits analyzed**"]
     if commit_from and commit_to:
         meta.append(f"`{commit_from}` ({commit_from_date}) → `{commit_to}` ({commit_to_date})")
-    summary = f"**{critical_count} critical · {high_count} high**"
+    summary = f"**{p1_count} P1 · {p2_count} P2**"
     md_header = build_md_report_header("Codebase Audit", repo or "repo", branch, meta, summary)
     body = re.sub(r"^#{1,3}\s+Codebase Audit[^\n]*\n", "", full_report_text.lstrip(), count=1)
     full_report_text = md_header + body
@@ -117,8 +116,8 @@ def main() -> None:
 
     result = {
         "status": "OK" if slack_ok else "SLACK_FAILED",
-        "critical_count": critical_count,
-        "high_count": high_count,
+        "p1_count": p1_count,
+        "p2_count": p2_count,
         "report_bytes": len(full_report_text),
         "slack_bytes": len(report_text),
         "slack_posted": slack_ok,
@@ -126,7 +125,7 @@ def main() -> None:
     (reports_dir / "post_audit_result.json").write_text(
         json.dumps(result, indent=2), encoding="utf-8"
     )
-    print(f"[post_audit] critical={critical_count} high={high_count} slack={'ok' if slack_ok else 'FAILED'}", flush=True)
+    print(f"[post_audit] p1={p1_count} p2={p2_count} slack={'ok' if slack_ok else 'FAILED'}", flush=True)
     if not slack_ok:
         sys.exit(1)
 

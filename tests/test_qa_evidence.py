@@ -2,6 +2,8 @@
 
 import base64
 
+import pytest
+
 from scripts.qa import evidence
 
 
@@ -51,3 +53,56 @@ class TestEmbed:
         (tmp_path / "evidence" / "link.png").symlink_to(outside)
         html = '<img src="evidence/link.png">'
         assert evidence.embed_images(html, tmp_path) == html
+
+
+def rec(case, outcome="pass", **kw):
+    return {"case": case, "outcome": outcome, "message": "", "command": "", "observed": "", "screenshot": "", "evidence": "", **kw}
+
+
+def outcomes(records):
+    from scripts.qa.model import case_outcomes
+    return case_outcomes(records)
+
+
+class TestGate2:
+    """A PASS needs recorded evidence of the kind the case promises."""
+
+    def api(self, **kw):
+        return {"cases": [{"id": "C1", "type": "API", "expected": "409", **kw}]}
+
+    def check(self, plan, records):
+        return evidence.unproven(plan, outcomes(records), records)
+
+    def test_api_pass_needs_every_expected_code_in_the_exchange_log(self):
+        assert "HTTP 409 x1 (seen x0)" in self.check(self.api(), [rec("C1", observed="HTTP 200: ok")])["C1"]
+        assert self.check(self.api(), [rec("C1", observed="HTTP 200: ok"), rec("C1", observed="HTTP 409: full")]) == {}
+
+    def test_min_counts_per_code(self):
+        plan = self.api(expected_http_codes={"401": 2})
+        assert "401 x2 (seen x1)" in self.check(plan, [rec("C1", observed="HTTP 401: no")])["C1"]
+        assert self.check(plan, [rec("C1", observed="HTTP 401: no")] * 2) == {}
+
+    def test_api_without_any_code_still_needs_an_exchange(self):
+        plan = {"cases": [{"id": "C1", "type": "API", "expected": "returns the list"}]}
+        assert self.check(plan, [rec("C1", observed="HTTP 0: ")])["C1"] == "no HTTP exchange was recorded"
+        assert self.check(plan, [rec("C1", observed="HTTP 200: [1]")]) == {}
+
+    @pytest.mark.parametrize("kind,good,why", [("UI", {"screenshot": "a.png"}, "no screenshot"), ("CLI", {"command": "ls"}, "no command or output"), ("UNIT", {"observed": "3 passed"}, "no command or output")])
+    def test_other_channels(self, kind, good, why):
+        plan = {"cases": [{"id": "C1", "type": kind, "expected": "x"}]}
+        assert why in self.check(plan, [rec("C1")])["C1"]
+        assert self.check(plan, [rec("C1", **good)]) == {}
+
+    def test_required_checkpoints_are_whole_tokens_in_the_recorded_text(self):
+        plan = {"cases": [{"id": "C1", "type": "CLI", "expected": "x", "required_checkpoints": ["item_count", "tls"]}]}
+        records = [rec("C1", command="run", message="item_count=2", observed="tls_enabled")]
+        assert self.check(plan, records) == {"C1": "required checkpoint(s) tls not recorded"}
+        assert self.check(plan, [*records, rec("C1", observed="tls=on")]) == {}
+
+    def test_only_automated_passes_are_judged(self):
+        plan = {"cases": [{"id": "C1", "type": "MANUAL", "expected": "x"}, {"id": "C2", "type": "CLI", "expected": "x"}]}
+        assert self.check(plan, [rec("C1"), rec("C2", "fail")]) == {}
+
+    def test_has_proof_ignores_the_empty_exchange_marker(self):
+        assert not evidence.has_proof([rec("C1", observed="HTTP 0: ")])
+        assert evidence.has_proof([rec("C1", evidence="/e/1.txt")])

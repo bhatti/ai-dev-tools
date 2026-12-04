@@ -1,22 +1,26 @@
-"""Severity: the one place that decides what a "major/critical issue" is.
+"""Severity: the one place that decides what a "major issue" is.
 
-AI review findings carry ``severity`` ``CRITICAL | HIGH | MEDIUM | LOW`` (``findings.json``). Human and bot review
-comments on a PR carry free text, so :func:`comment_severity` recognises the markers reviewers and bots really use
-(``[critical]``, ``**Major**``, ``Severity: High``, 🔴/🟠, ``P0``/``P1``, a line starting ``Critical:``). A major issue
-is CRITICAL or HIGH from any of those sources.
+AI review findings carry ``severity`` ``P1 | P2 | P3 | QUESTION`` (``findings.json``). P1 blocks the merge, P2 is a real
+defect or maintenance risk, P3 is an optional improvement, and QUESTION is an unproven claim, not a severity. A finding with
+``in_pr`` false is an adjacent issue: it never counts. "Major" means P1 only.
+
+Human and bot review comments on a PR carry free text, so :func:`comment_severity` parses the markers other reviewers and
+bots really use (``[critical]``, ``**Major**``, ``Severity: High``, 🔴/🟠, ``P0``/``P1``, a line starting ``Critical:``);
+any of them is a P1.
 """
 
 from __future__ import annotations
 
 import re
 
-LEVELS = ("CRITICAL", "HIGH", "MEDIUM", "LOW")
+LEVELS = ("P1", "P2", "P3")
+QUESTION = "QUESTION"
+_ALLOWED = (*LEVELS, QUESTION)
+ORDER = _ALLOWED   # display order, most severe first
+EMOJI = {"P1": "🔴", "P2": "🟡", "P3": "⚪", QUESTION: "❓"}
 
-# Vendor wording folded onto our scale (Sonar "blocker/major", review bots "major").
-_ALIASES = {"BLOCKER": "CRITICAL", "MAJOR": "HIGH", "MINOR": "LOW", "INFO": "LOW"}
-
-_CRIT = r"(?:critical|blocker)"
-_HIGH = r"(?:high|major)"
+_BLOCKER = r"(?:critical|blocker)"
+_MAJOR = r"(?:high|major)"
 
 
 def _markers(word: str, emoji: str, pnum: str) -> re.Pattern:
@@ -33,34 +37,30 @@ def _markers(word: str, emoji: str, pnum: str) -> re.Pattern:
     )
 
 
-_CRITICAL_RE = _markers(_CRIT, "🔴", "P0")
-_HIGH_RE = _markers(_HIGH, "🟠", "P1")
-
-
-def normalize(level: str) -> str:
-    """Upper-case a severity and fold vendor wording; unknown values come back upper-cased."""
-    level = (level or "").strip().upper()
-    return _ALIASES.get(level, level)
+_BLOCKER_RE = _markers(_BLOCKER, "🔴", "P0")
+_MAJOR_RE = _markers(_MAJOR, "🟠", "P1")
 
 
 def count_findings(findings: list[dict] | None) -> dict[str, int]:
-    """Counts by level for a ``findings`` list: ``critical, high, medium, low, total`` and ``major`` (critical + high)."""
-    counts = {"critical": 0, "high": 0, "medium": 0, "low": 0}
-    findings = findings or []
-    for finding in findings:
-        level = normalize(str(finding.get("severity", ""))).lower()
-        if level in counts:
-            counts[level] += 1
-    counts["total"] = len(findings)
-    counts["major"] = counts["critical"] + counts["high"]
+    """Counts for a ``findings`` list: ``p1, p2, p3, questions, total`` and ``major`` (= p1).
+
+    Adjacent issues (``in_pr`` false) are skipped entirely. A missing or unknown ``severity`` raises ``ValueError``."""
+    counts = {"p1": 0, "p2": 0, "p3": 0, "questions": 0}
+    total = 0
+    for finding in findings or []:
+        severity = finding.get("severity")
+        if severity not in _ALLOWED:
+            raise ValueError(f"unknown finding severity {severity!r}; allowed: {', '.join(_ALLOWED)}")
+        if finding.get("in_pr") is False:
+            continue
+        total += 1
+        counts["questions" if severity == QUESTION else severity.lower()] += 1
+    counts["total"] = total
+    counts["major"] = counts["p1"]
     return counts
 
 
 def comment_severity(body: str) -> str:
-    """``"CRITICAL"``, ``"HIGH"`` or ``""`` for a review comment's text."""
+    """``"P1"`` when a human or bot review comment's text flags a blocking issue, else ``""``."""
     body = body or ""
-    if _CRITICAL_RE.search(body):
-        return "CRITICAL"
-    if _HIGH_RE.search(body):
-        return "HIGH"
-    return ""
+    return "P1" if _BLOCKER_RE.search(body) or _MAJOR_RE.search(body) else ""

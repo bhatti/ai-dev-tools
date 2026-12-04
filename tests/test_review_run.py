@@ -57,7 +57,7 @@ def test_run_preserves_existing_findings(mock_claude, tmp_workspace, monkeypatch
     findings_data = {
         "pr_url": "https://github.com/org/repo/pull/42",
         "verdict": "APPROVE",
-        "findings": [{"severity": "LOW", "title": "minor nit", "file": "main.py", "line": 5,
+        "findings": [{"severity": "P3", "title": "minor nit", "file": "main.py", "line": 5,
                       "description": "small issue", "fix": "fix it"}],
         "summary": "Looks good",
     }
@@ -96,7 +96,7 @@ def test_run_exits_1_on_error(mock_claude, tmp_workspace, monkeypatch):
 
 
 @patch("scripts.review.run.run_claude")
-def test_run_uses_custom_skill(mock_claude, tmp_workspace, monkeypatch):
+def test_run_uses_custom_skill(mock_claude, tmp_workspace, monkeypatch, installed_skills):
     """--skill override is passed to the prompt template."""
     for k, v in _env(tmp_workspace).items():
         monkeypatch.setenv(k, v)
@@ -343,3 +343,34 @@ def test_self_review_passes_primary_skill(mock_claude, tmp_workspace, monkeypatc
 
     call_kwargs = mock_claude.call_args.kwargs
     assert call_kwargs.get("primary_skill") == "ygs-code-review"
+
+
+def test_prompts_use_the_p1_p2_p3_scale_only():
+    from scripts.review import run as review_run
+    for prompt in (review_run.REVIEW_PROMPT_TEMPLATE, review_run.REVIEW_PROMPT_FALLBACK, review_run.SELF_REVIEW_PROMPT_TEMPLATE):
+        assert "CRITICAL" not in prompt and "HIGH or" not in prompt
+        assert '"severity":"HIGH"' not in prompt and "CRITICAL | HIGH" not in prompt
+    assert '"P1 | P2 | P3 | QUESTION"' in review_run.REVIEW_PROMPT_TEMPLATE
+    assert "no P1 findings" in review_run.SELF_REVIEW_PROMPT_TEMPLATE
+
+
+@pytest.mark.parametrize("bad", ["HIGH", "p1", "", None])
+@patch("scripts.review.run.run_claude")
+def test_run_fails_when_a_finding_has_a_severity_outside_the_scale(mock_claude, bad, tmp_workspace, monkeypatch):
+    """A finding the model labelled outside P1/P2/P3/QUESTION must fail the review task, not vanish into a warning."""
+    for k, v in _env(tmp_workspace).items():
+        monkeypatch.setenv(k, v)
+    finding = {"title": "x", "file": "a.py", "line": 1, "description": "d", "fix": "f"}
+    if bad is not None:
+        finding["severity"] = bad
+    (tmp_workspace / "findings.json").write_text(json.dumps(
+        {"pr_url": "https://github.com/org/repo/pull/42", "verdict": "COMMENT", "findings": [finding], "summary": "s"}))
+    mock_claude.return_value = MagicMock(
+        exit_code=0, output="", status="DONE",
+        status_json={"status": "DONE", "findings_count": 1, "verdict": "COMMENT", "summary": "s"},
+    )
+
+    result = CliRunner().invoke(main, ["--pr-url", "https://github.com/org/repo/pull/42"])
+
+    assert result.exit_code == 1
+    assert "unknown finding severity" in result.output

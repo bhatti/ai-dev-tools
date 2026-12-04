@@ -12,7 +12,7 @@ Required env: ANTHROPIC_API_KEY or CLAUDE_CODE_USE_BEDROCK=1
 Writes (PR review):   /workspace/review_result.json, findings.json, logs/review.*
 Writes (self-review): /workspace/<issue_id>/self_review.json, logs/self_review.*
 
-Exit codes: 0=done, 1=error, 2=BLOCKED (self-review only — critical findings)
+Exit codes: 0=done, 1=error, 2=BLOCKED (self-review only — P1 findings needing human judgment)
 """
 
 from __future__ import annotations
@@ -24,12 +24,13 @@ from pathlib import Path
 
 import click
 
-from scripts.common.artifacts import read_text
 from scripts.common.claude_runner import run_claude, SYSTEM_PROMPTS, ensure_ygs_skills
 from scripts.common.config import get_workspace_dir, get_issue_dir, load_config, validate_claude_config
+from scripts.common.git_utils import git_env
 from scripts.common.skills import apply_project_skills, inline_shared_refs as _inline_shared_refs
 from scripts.common.report_utils import write_report
 from scripts.mq._shared import parse_pr_ref
+from scripts.common.severity import count_findings
 from scripts.review.post_findings import render_report_md, render_report_html
 
 
@@ -74,14 +75,17 @@ After completing the review per the instructions above, write your findings to
   "verdict": "APPROVE | REQUEST_CHANGES | COMMENT",
   "findings": [
     {{
-      "severity": "CRITICAL | HIGH | MEDIUM | LOW",
+      "severity": "P1 | P2 | P3 | QUESTION",
       "confidence": "HIGH | MEDIUM | LOW",
       "title": "<short one-line title>",
       "file": "<path/to/file or empty string>",
       "line": null,
+      "in_pr": true,
       "domain": "correctness | security | api | sre",
       "description": "<what is wrong and why it matters>",
-      "fix": "<concrete suggested fix>"
+      "evidence": "<command and output, or the quoted lines>",
+      "fix": "<concrete suggested fix>",
+      "comment": "<1-3 plain sentences ready to post>"
     }}
   ],
   "summary": "<one sentence overall assessment>"
@@ -124,9 +128,9 @@ Write your findings to `self_review.json` in the current working directory:
 }}
 ```
 Where status is:
-- "APPROVED" — no CRITICAL or HIGH findings (safe to create PR)
-- "NEEDS_FIX" — HIGH findings that you should fix before proceeding
-- "BLOCKED" — CRITICAL findings that require human review before creating a PR
+- "APPROVED" — no P1 findings (safe to create PR)
+- "NEEDS_FIX" — P1 findings that you can fix yourself before proceeding
+- "BLOCKED" — P1 findings that require human judgment before creating a PR
 
 If status is NEEDS_FIX: fix the issues, re-run the test suite, then update self_review.json to APPROVED.
 If status is BLOCKED: document why in `notes` and do NOT attempt to fix (needs human judgment).
@@ -165,7 +169,7 @@ Write findings to `findings.json` with this structure:
 {{
   "pr_url": "{pr_url}",
   "verdict": "APPROVE | REQUEST_CHANGES | COMMENT",
-  "findings": [{{"severity":"HIGH","confidence":"HIGH","title":"...","file":"","line":null,"domain":"correctness","description":"...","fix":"..."}}],
+  "findings": [{{"severity":"P1","confidence":"HIGH","title":"...","file":"","line":null,"in_pr":true,"domain":"correctness","description":"...","fix":"..."}}],
   "summary": "one sentence"
 }}
 
@@ -225,7 +229,7 @@ def _clone_repo_skills(pr_url: str, workspace: Path) -> None:
         subprocess.run(
             ["git", "clone", "--no-checkout", "--depth", "1", "--filter=blob:none",
              clone_url, str(dest)],
-            capture_output=True, timeout=60, check=True,
+            capture_output=True, timeout=60, check=True, env=git_env(),
         )
         subprocess.run(
             ["git", "-C", str(dest), "sparse-checkout", "set", ".claude/skills"],
@@ -340,6 +344,13 @@ def _run_pr_review(config: dict, pr_url: str, skill: str) -> None:
 
     try:
         findings = json.loads(findings_path.read_text(encoding="utf-8"))
+        count_findings(findings.get("findings", []))   # a severity outside the scale is a failed review, not a warning
+    except ValueError as e:
+        print(f"ERROR: {e}", file=sys.stderr, flush=True)
+        _write_json(workspace / "review_result.json", {"status": "ERROR", "reason": str(e)})
+        sys.exit(1)
+
+    try:
         md_text = render_report_md(findings)
         html_text = render_report_html(findings, md_text)
         reports_dir = workspace / "reports"
@@ -449,7 +460,7 @@ def _run_self_review(config: dict, issue_id: str | None, skill: str, base_branch
 
     # Exit 2 if BLOCKED — pipeline should PAUSE_JOB for human review
     if sr_status == "BLOCKED":
-        print(f"[self-review] BLOCKED — critical findings require human review before PR", flush=True)
+        print(f"[self-review] BLOCKED — P1 findings require human review before PR", flush=True)
         sys.exit(2)
 
     sys.exit(0)

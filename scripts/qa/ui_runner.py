@@ -199,6 +199,16 @@ def execute_step(page: Any, step: dict, base: str, case_id: str, out_dir: Path, 
     return None
 
 
+def _is_expectation(step: dict) -> bool:
+    """An assertion about what the page shows (``expect_*`` or ``wait_for``), as opposed to an action."""
+    return any(key in _EXPECTS or key == "wait_for" for key in step)
+
+
+def _timed_out(error: Exception) -> bool:
+    """Playwright reports an unmet wait as a timeout error."""
+    return "timeout" in type(error).__name__.lower() or "timeout" in str(error).lower()
+
+
 def run_case(page: Any, case: dict, base: str, out_dir: Path, console: list[str], bad_responses: list[str],
              allow_mutations: bool = False, timeout: int = DEFAULT_TIMEOUT_MS) -> list[dict]:
     """Run one case on a prepared page; ``console``/``bad_responses`` are filled by the page listeners."""
@@ -215,8 +225,12 @@ def run_case(page: Any, case: dict, base: str, out_dir: Path, console: list[str]
             records.append(_record(cid, "blocked", str(e), json.dumps(step)[:200]))
             return records
         except Exception as e:  # noqa: BLE001 - selector/timeouts/navigation errors become evidence
-            msg = f"{type(e).__name__}: {str(e).strip().splitlines()[0] if str(e).strip() else ''}"
-            records.append(_record(cid, "fail", f"step failed: {msg}", json.dumps(step)[:200], screenshot=_shot(page, out_dir, cid, "failure")))
+            if _is_expectation(step) and _timed_out(e):
+                # The page was reachable and simply did not show it: an assertion about the product, not a slow environment.
+                message = f"expectation not met within {timeout}ms: {json.dumps(step)[:200]}"
+            else:
+                message = f"step failed: {type(e).__name__}: {str(e).strip().splitlines()[0] if str(e).strip() else ''}"
+            records.append(_record(cid, "fail", message, json.dumps(step)[:200], screenshot=_shot(page, out_dir, cid, "failure")))
             return records
         if "goto" in step:
             navigated = True

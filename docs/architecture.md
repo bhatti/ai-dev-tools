@@ -123,7 +123,7 @@ All Claude invocations use task-specific system prompts defined in `scripts/comm
 | System prompt | Key quality rules embedded |
 |---------------|---------------------------|
 | `implement` | Self-review checklist: CC>10→split, no cyclic imports, dependency direction, secrets, timeouts, logging |
-| `review` | Quality checklist at medium depth: CC>15=HIGH, CC>10=MEDIUM, cyclic imports=HIGH, wrong dep direction=HIGH, sloppiness patterns=MEDIUM |
+| `review` | Quality checklist at medium depth: CC>15=P2, CC>10=P3, cyclic imports=P2, wrong dep direction=P2, sloppiness patterns=P3 (severity scale P1/P2/P3 + QUESTION) |
 | `codebase_audit` | Sloppiness metrics: verbosity ratio, erosion score, churn×CC hotspots; benchmarks (verbosity <0.20 healthy, erosion <0.40 healthy) |
 
 For deep quality rules, skills inject `shared/quality-checklist.md` and `shared/sloppiness-metrics.md` from `you-got-skills`. The `health_check_prompts.py` `HEALTH_CHECK_DIMS` constant adds a **Sloppiness** dimension (6th) to the post-merge PR health check.

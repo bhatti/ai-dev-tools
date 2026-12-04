@@ -1,6 +1,6 @@
 """Gate decision for a reviewed PR: read-only, writes ``gate_result.json`` and task-context keys.
 
-Needs approval when the risk score reaches the threshold or the AI review found a CRITICAL finding. Findings come
+Needs approval when the risk score reaches the threshold or the AI review found a P1 finding in the PR. Findings come
 from ``findings.json`` (the review's full list; ``review_result.json`` only holds the status line).
 
 Usage: python -m scripts.mq.gate_check   (env: WORKSPACE_DIR, APPROVAL_THRESHOLD)
@@ -34,14 +34,18 @@ def load_findings(workspace: Path) -> list[dict] | None:
 
 
 def compute_gate(risk: dict, findings: list[dict] | None, threshold: int) -> dict:
-    """Gate decision. Without readable findings the review is unknown, so approval is required (never "safe")."""
-    counts = count_findings(findings)
+    """Gate decision. Without readable findings (missing file or an invalid severity) the review is unknown, so approval is required."""
+    try:
+        counts = count_findings(findings)
+    except ValueError as e:
+        print(f"WARN: findings unreadable: {e}", file=sys.stderr)
+        findings, counts = None, count_findings([])
     score = risk["score"]
-    has_critical = counts["critical"] > 0
+    has_p1 = counts["p1"] > 0
     unavailable = findings is None
-    needs_approval = score >= threshold or has_critical or unavailable
-    if has_critical:
-        reason = "critical findings"
+    needs_approval = score >= threshold or has_p1 or unavailable
+    if has_p1:
+        reason = "P1 findings"
     elif unavailable:
         reason = "review findings unavailable"
     elif needs_approval:
@@ -49,8 +53,8 @@ def compute_gate(risk: dict, findings: list[dict] | None, threshold: int) -> dic
     else:
         reason = f"risk score {score} < {threshold}"
     return {
-        "risk_score": score, "risk_tier": risk["tier"], "has_critical_findings": has_critical, "findings_available": not unavailable,
-        "findings_count": counts["total"], "critical_count": counts["critical"], "high_count": counts["high"],
+        "risk_score": score, "risk_tier": risk["tier"], "has_p1_findings": has_p1, "findings_available": not unavailable,
+        "findings_count": counts["total"], "p1_count": counts["p1"], "p2_count": counts["p2"],
         "needs_approval": needs_approval, "reason": reason,
     }
 

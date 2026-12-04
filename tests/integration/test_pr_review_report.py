@@ -30,8 +30,8 @@ def test_review_report_has_the_one_metrics_table(tracker, tmp_path, monkeypatch)
     assert rows["Comments (human · bot)"][1] == "3 👤 · 3 🤖"
     assert rows["Tasks (human · bot)"][1] == "1 👤 · 1 🤖 (1 open)"
     assert rows["Commits"][1] == "2"
-    assert rows["Major/Critical Issues"][1] == "3 (ai 2 · bot 1)"
-    assert "## Findings" in report and "### 🔴 CRITICAL" in report            # the review itself is unchanged
+    assert rows["Major/Critical Issues"][1] == "2 (ai 1 · bot 1)"
+    assert "## Findings" in report and "### 🔴 P1" in report            # the review itself is unchanged
 
 
 def test_review_report_still_renders_when_the_pr_activity_cannot_be_read(tmp_path, monkeypatch):
@@ -39,7 +39,7 @@ def test_review_report_still_renders_when_the_pr_activity_cannot_be_read(tmp_pat
     env = base_env(tmp_path, "github")
     report = _run(env, {**FINDINGS, "pr_url": URLS["github"]})
     rows = metrics_rows(report)
-    assert rows["Comments (human · bot)"][1] == "n/a" and rows["Major/Critical Issues"][1] == "2 (ai 2)"
+    assert rows["Comments (human · bot)"][1] == "n/a" and rows["Major/Critical Issues"][1] == "1 (ai 1)"
 
 
 def _run(env, findings) -> str:

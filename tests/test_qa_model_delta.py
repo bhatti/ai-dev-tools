@@ -10,6 +10,9 @@ from scripts.qa import delta as dl
 from scripts.qa import model as md
 
 
+SUMMARY = {"summary": {"problem": "p", "solution": "s"}}
+
+
 def rec(case, outcome, **kw):
     return {"case": case, "outcome": outcome, "message": kw.pop("message", ""), **kw}
 
@@ -46,8 +49,8 @@ class TestLoadAndCollapse:
         assert md.case_outcomes([rec("C", "blocked", infra=True)])["C"]["infra"] is True
 
 
-PLAN = {"criteria": [{"id": "AC1", "text": "limit 10", "source": "issue:X-1"}, {"id": "AC2", "text": "error msg", "source": "pr_description"}],
-        "cases": [{"id": "C1", "ac": ["AC1"], "type": "API", "expected": "409"},
+PLAN = {"summary": {"problem": "p", "solution": "s"}, "criteria": [{"id": "AC1", "text": "limit 10", "source": "issue:X-1"}, {"id": "AC2", "text": "error msg", "source": "pr_description"}],
+        "cases": [{"id": "C1", "ac": ["AC1"], "type": "API", "expected": "409", "evidence_apis": ["/cart/items"]},
                   {"id": "C2", "ac": ["AC1", "AC2"], "type": "UI", "expected": "banner", "look_for": "banner"}]}
 
 
@@ -76,8 +79,8 @@ class TestPlan:
         assert "no automatable case" in " ".join(md.fitness(manual, {"url": "u"})["blockers"])
 
     def test_fitness_flags_all_inferred_and_mutations(self):
-        plan = {"criteria": [{"id": "A", "source": "inferred"}],
-                "cases": [{"id": "C", "ac": ["A"], "type": "API", "expected": "x", "mutating": True}]}
+        plan = {**SUMMARY, "criteria": [{"id": "A", "source": "inferred"}],
+                "cases": [{"id": "C", "ac": ["A"], "type": "API", "expected": "x", "mutating": True, "evidence_apis": ["/x"]}]}
         f = md.fitness(plan, {"url": "u"})
         assert f["verdict"] == "CAUTION" and len(f["gaps"]) == 2
 
@@ -279,8 +282,8 @@ class TestSplitByPlan:
 class TestPlanAgainstTheChange:
     """The plan must exercise the kind of code the PR changed, and every case must be in a test file that will run."""
 
-    UI_PLAN = {"criteria": [{"id": "AC1", "text": "t", "source": "issue:X-1"}],
-               "cases": [{"id": "C1", "ac": ["AC1"], "type": "API", "title": "t", "expected": "e"}]}
+    UI_PLAN = {**SUMMARY, "criteria": [{"id": "AC1", "text": "t", "source": "issue:X-1"}],
+               "cases": [{"id": "C1", "ac": ["AC1"], "type": "API", "title": "t", "expected": "e", "evidence_apis": ["/x"]}]}
 
     def test_ui_change_without_a_ui_case_is_no_go(self):
         r = md.fitness(self.UI_PLAN, {"url": "http://x", "changed_files": ["web/src/Button.tsx", "web/src/Button.test.tsx"]})
@@ -321,7 +324,7 @@ class TestPlanAgainstTheChange:
 
     def test_manual_cases_need_no_test_file_entry(self):
         plan = {**self.UI_PLAN, "cases": [{"id": "C9", "ac": ["AC1"], "type": "MANUAL", "title": "t", "expected": "e"},
-                                          {"id": "C1", "ac": ["AC1"], "type": "API", "title": "t", "expected": "e"}]}
+                                          {"id": "C1", "ac": ["AC1"], "type": "API", "title": "t", "expected": "e", "evidence_apis": ["/x"]}]}
         assert md.fitness(plan, {"url": "http://x", "test_sources": {"t.sh": "qa_case C1"}})["verdict"] == "GO"
 
     def test_cli_reads_changed_files_and_test_files_and_checks_shell_syntax(self, tmp_path, capsys):
@@ -368,7 +371,7 @@ class TestSourcedHelpers:
 
 class TestPlanFields:
     def test_ui_case_without_look_for_is_a_gap(self):
-        plan = {"criteria": [{"id": "AC1", "text": "t", "source": "issue:X-1"}],
+        plan = {**SUMMARY, "criteria": [{"id": "AC1", "text": "t", "source": "issue:X-1"}],
                 "cases": [{"id": "C1", "ac": ["AC1"], "type": "UI", "title": "t", "expected": "e"}]}
         r = md.fitness(plan, {"url": "http://x"})
         assert r["verdict"] == "CAUTION" and any("look_for" in g for g in r["gaps"])
@@ -403,9 +406,30 @@ class TestStrictRepro:
         assert d["cases"][0]["delta"] == "UNVERIFIED" and d["status"] == "UNVERIFIED"
         assert "never reproduced" in d["reason"]
 
-    def test_a_repro_case_that_fails_then_passes_is_fixed(self):
+    def test_a_repro_case_that_fails_then_passes_is_fix_verified(self):
         d = dl.compare([{"case": "C1", "outcome": "fail", "message": "bug"}], [{"case": "C1", "outcome": "pass"}], {"C1"}, repro_ids={"C1"})
-        assert d["status"] == "FIXED"
+        assert d["status"] == "FIX_VERIFIED" and d["cases"][0]["delta"] == "FIX_VERIFIED"
+
+    def test_a_repro_case_that_still_fails_is_fix_not_verified(self):
+        d = dl.compare([{"case": "C1", "outcome": "fail", "message": "bug"}], [{"case": "C1", "outcome": "fail", "message": "bug"}], {"C1"}, repro_ids={"C1"})
+        assert d["status"] == "FIX_NOT_VERIFIED" and "not verified" in d["reason"]
+
+    def test_fix_not_verified_outranks_unverified_and_pre_existing_stays_for_ordinary_cases(self):
+        base = [{"case": "C1", "outcome": "fail", "message": "bug"}, {"case": "C2", "outcome": "pass"}]
+        cand = [{"case": "C1", "outcome": "fail", "message": "bug"}, {"case": "C2", "outcome": "pass"}]
+        assert dl.compare(base, cand, {"C1", "C2"}, repro_ids={"C1", "C2"})["status"] == "FIX_NOT_VERIFIED"
+        assert dl.compare(base, cand, {"C1", "C2"})["status"] == "PRE_EXISTING"
+
+    @pytest.mark.parametrize("base", [{"case": "C1", "outcome": "pass"}, {"case": "C1", "outcome": "fail", "message": "request timed out"}])
+    def test_a_waived_baseline_gap_with_a_passing_candidate_is_a_gap_not_a_block(self, base):
+        d = dl.compare([base], [{"case": "C1", "outcome": "pass"}], {"C1"}, repro_ids={"C1"}, waived_ids={"C1"})
+        assert d["status"] == "BASELINE_GAP" and d["cases"][0]["delta"] == "BASELINE_GAP"
+        assert dl.compare([base], [{"case": "C1", "outcome": "pass"}], {"C1"}, repro_ids={"C1"})["status"] in ("UNVERIFIED", "INCOMPLETE")
+
+    def test_a_waiver_never_hides_a_candidate_failure_or_a_broken_environment(self):
+        assert dl.compare([{"case": "C1", "outcome": "pass"}], [{"case": "C1", "outcome": "fail"}], {"C1"}, repro_ids={"C1"}, waived_ids={"C1"})["status"] == "REGRESSION"
+        blocked = {"case": "C1", "outcome": "blocked", "infra": True}
+        assert dl.compare([blocked], [{"case": "C1", "outcome": "pass"}], {"C1"}, repro_ids={"C1"}, waived_ids={"C1"})["status"] == "BLOCKED"
 
     def test_ordinary_cases_are_not_affected(self):
         d = dl.compare([{"case": "C1", "outcome": "pass"}], [{"case": "C1", "outcome": "pass"}], {"C1"})
@@ -418,7 +442,7 @@ class TestStrictRepro:
 
     def test_plan_flag_and_global_switch_select_repro_cases(self, tmp_path):
         plan = tmp_path / "plan.json"
-        plan.write_text(json.dumps({"cases": [{"id": "C1", "repro": True}, {"id": "C2"}]}))
+        plan.write_text(json.dumps({"cases": [{"id": "C1", "repro_phase": "defect", "baseline_expect": ""}, {"id": "C2"}]}))
         base = tmp_path / "b.jsonl"
         cand = tmp_path / "c.jsonl"
         for f in (base, cand):
@@ -444,3 +468,117 @@ class TestTransientBaselineFailures:
 
     def test_a_real_product_failure_on_the_baseline_is_fixed(self):
         assert dl.classify_case({"outcome": "fail", "messages": ["expected 409 got 200"]}, {"outcome": "pass", "messages": []}) == "FIXED"
+
+
+class TestGate1PlanValidity:
+    """Gate 1: a plan that cannot prove its own claims is NO-GO before any environment starts."""
+
+    def plan(self, **case):
+        return {**SUMMARY, "criteria": [{"id": "AC1", "text": "t", "source": "issue:X-1"}],
+                "cases": [{"id": "C1", "ac": ["AC1"], "type": "API", "title": "t", "expected": "409", "evidence_apis": ["/x"], **case}]}
+
+    def blockers(self, plan, **env):
+        return md.fitness(plan, {"url": "http://x", **env})["blockers"]
+
+    def test_every_expected_http_code_needs_an_assertion_in_a_file_naming_the_case(self):
+        sources = {"api.sh": "qa_case C1\ncheck_http 200 ok\n", "other.sh": "check_http 409 x\n"}
+        assert any("C1 expects HTTP 409" in b for b in self.blockers(self.plan(), test_sources=sources))
+        assert self.blockers(self.plan(), test_sources={"api.sh": "qa_case C1\ncheck_http 409 ok\n"}) == []
+        assert md.unasserted_codes(self.plan(expected="returns 201 then 4090"), {"a.sh": "qa_case C1\n201"}) == []  # 4090 is not a status code
+
+    def test_expected_http_codes_mapping_overrides_the_text(self):
+        case = {"type": "API", "expected": "409 and 200", "expected_http_codes": {"401": 2}}
+        assert md.expected_http_codes(case) == {"401": 2}
+        assert md.expected_http_codes({"type": "UI", "expected": "shows 409"}) == {}
+
+    def test_api_cases_need_evidence_apis(self):
+        plan = self.plan()
+        del plan["cases"][0]["evidence_apis"]
+        assert any("C1 has no evidence_apis" in b for b in self.blockers(plan))
+
+    def test_summary_must_carry_problem_and_solution(self):
+        plan = {**self.plan(), "summary": {"problem": "p"}}
+        assert "plan summary has no solution" in self.blockers(plan)
+        assert "plan summary has no problem" in self.blockers({**plan, "summary": {}})
+
+    def test_instructions_are_the_contract(self):
+        plan = self.plan(from_instructions=True, required=True, covers=[1])
+        assert self.blockers(plan, instructions=["do the thing"]) == []
+        assert any("instruction 2 is not covered" in b for b in self.blockers(plan, instructions=["a", "b"]))
+
+    @pytest.mark.parametrize("weak", [{"required": False}, {"type": "MANUAL"}])
+    def test_an_instruction_case_may_not_be_weakened(self, weak):
+        plan = self.plan(from_instructions=True, required=True, covers=[1])
+        plan["cases"][0].update(weak)
+        assert any("never weakened" in b for b in self.blockers(plan, instructions=["a"]))
+
+    def test_field_types_are_validated(self):
+        bad = self.plan(repro_phase="later", repro_gating="yes", evidence_apis=[1], covers=[1], expected_http_codes={"9": 0}, baseline_expect=3)
+        text = " | ".join(md.validate_plan({**bad, "fixed_patterns": ["("]}))
+        for part in ("repro_phase must be", "repro_gating must be true or false", "evidence_apis must be", "covers must be", "expected_http_codes must map", "baseline_expect must be text", "invalid regular expression"):
+            assert part in text
+        assert "not on the defect" in " ".join(md.validate_plan(self.plan(repro_phase="defect", repro_gating=True)))
+        assert md.validate_plan({**self.plan(), "fixed_patterns": "x"}) == ["fixed_patterns must be a list of regular expressions"]
+
+    def test_repro_plans_need_a_defect_case_and_its_story(self):
+        plan = self.plan(repro_phase="control")
+        assert any("needs a case with repro_phase: defect" in b for b in self.blockers(plan, mode="repro"))
+        full = self.plan(repro_phase="defect")
+        assert {b.split(" has no ")[1] for b in self.blockers(full, mode="repro")} == {"correct_behavior", "defect_behavior", "how_to_check"}
+        full["cases"][0].update(correct_behavior="a", defect_behavior="b", how_to_check="c")
+        assert self.blockers(full, mode="repro") == []
+        assert self.blockers(plan) == []  # outside repro mode a repro_phase is just data
+
+    def test_cli_reads_instructions_and_repro(self, tmp_path, capsys):
+        plan, ins = tmp_path / "plan.json", tmp_path / "ins.txt"
+        plan.write_text(json.dumps(self.plan()))
+        ins.write_text("first\n\nsecond\n")
+        assert md.main([str(plan), "--url", "http://x", "--instructions", str(ins), "--repro"]) == 2
+        out = capsys.readouterr().out
+        assert "instruction 1 is not covered" in out and "instruction 2" in out and "repro_phase: defect" in out
+
+
+class TestReproVerdict:
+    """A baseline-only reproduction: REPRODUCED only when every gating case passed and the defect shows with evidence."""
+
+    PLAN = {"cases": [
+        {"id": "S1", "type": "CLI", "expected": "ok", "repro_phase": "setup", "repro_gating": True},
+        {"id": "S2", "type": "CLI", "expected": "ok", "repro_phase": "control", "repro_gating": True},
+        {"id": "S3", "type": "CLI", "expected": "ok", "repro_phase": "upgrade"},
+        {"id": "S9", "type": "CLI", "expected": "correct", "repro_phase": "defect"}]}
+
+    @staticmethod
+    def r(case, outcome, **kw):
+        return {"case": case, "outcome": outcome, "message": "", "command": "run", "observed": f"{case} output", **kw}
+
+    def verdict(self, *records, plan=None):
+        return dl.repro_verdict(plan or self.PLAN, list(records))
+
+    def test_reproduced(self):
+        v = self.verdict(self.r("S1", "pass"), self.r("S2", "pass"), self.r("S9", "fail"))
+        assert v["verdict"] == "REPRODUCED" and "S9" in v["reason"]
+
+    def test_a_failed_or_missing_gating_case_is_inconclusive_never_reproduced(self):
+        assert self.verdict(self.r("S1", "pass"), self.r("S2", "fail"), self.r("S9", "fail"))["verdict"] == "INCONCLUSIVE"
+        v = self.verdict(self.r("S1", "pass"), self.r("S9", "fail"))  # S2 never ran
+        assert v["verdict"] == "INCONCLUSIVE" and "S2 (not-run)" in v["reason"]
+
+    def test_a_gating_pass_without_evidence_does_not_count(self):
+        v = self.verdict(self.r("S1", "pass", command="", observed=""), self.r("S2", "pass"), self.r("S9", "fail"))
+        assert v["verdict"] == "INCONCLUSIVE" and "S1 (no evidence captured)" in v["reason"]
+
+    def test_the_defect_passing_is_not_reproduced(self):
+        assert self.verdict(self.r("S1", "pass"), self.r("S2", "pass"), self.r("S9", "pass"))["verdict"] == "NOT_REPRODUCED"
+
+    def test_a_defect_failure_needs_evidence(self):
+        v = self.verdict(self.r("S1", "pass"), self.r("S2", "pass"), self.r("S9", "fail", command="", observed=""))
+        assert v["verdict"] == "INCONCLUSIVE" and "no evidence captured" in v["reason"]
+
+    def test_defect_cases_that_did_not_run_or_disagree_are_inconclusive(self):
+        assert self.verdict(self.r("S1", "pass"), self.r("S2", "pass"), self.r("S9", "blocked"))["verdict"] == "INCONCLUSIVE"
+        plan = {"cases": [*self.PLAN["cases"], {"id": "S10", "type": "CLI", "expected": "x", "repro_phase": "defect"}]}
+        v = self.verdict(self.r("S1", "pass"), self.r("S2", "pass"), self.r("S9", "fail"), self.r("S10", "pass"), plan=plan)
+        assert v["verdict"] == "INCONCLUSIVE" and "disagree" in v["reason"]
+
+    def test_a_plan_without_a_defect_case_is_inconclusive(self):
+        assert self.verdict(self.r("S1", "pass"), plan={"cases": self.PLAN["cases"][:2]})["verdict"] == "INCONCLUSIVE"

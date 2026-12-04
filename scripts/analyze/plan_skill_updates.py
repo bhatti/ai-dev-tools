@@ -100,7 +100,7 @@ Your job is to review the findings and create a detailed, actionable skill updat
    ],
    "ygs_recommendations": []}}
    ```
-   CRITICAL rules for `final_content`:
+   STRICT rules for `final_content`:
    - **ALL `file_path` values MUST be under `.claude/skills/` in the audited repo.**
      Never output a path under any third-party tool directory, `.github/`, `CODEOWNERS`,
      or `~/.claude/`. Only the local repo's `.claude/skills/` directory.

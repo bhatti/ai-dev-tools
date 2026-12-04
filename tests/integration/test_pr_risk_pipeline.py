@@ -17,9 +17,9 @@ from tests.integration.pipeline import base_env, metrics_rows, run_module, works
 
 FILES = [{"path": "api/cart.py", "additions": 40, "deletions": 5}, {"path": "api/limits.py", "additions": 10, "deletions": 0}]
 FINDINGS = {"verdict": "REQUEST_CHANGES", "summary": "limit check is racy", "findings": [
-    {"severity": "CRITICAL", "title": "race", "file": "api/cart.py", "line": 12, "description": "d", "fix": "f"},
-    {"severity": "HIGH", "title": "no test", "file": "api/cart.py", "line": 30, "description": "d", "fix": "f"},
-    {"severity": "LOW", "title": "nit", "file": "api/limits.py", "line": 1, "description": "d", "fix": "f"}]}
+    {"severity": "P1", "title": "race", "file": "api/cart.py", "line": 12, "description": "d", "fix": "f"},
+    {"severity": "P2", "title": "no test", "file": "api/cart.py", "line": 30, "description": "d", "fix": "f"},
+    {"severity": "P3", "title": "nit", "file": "api/limits.py", "line": 1, "description": "d", "fix": "f"}]}
 
 
 def gh_pr_view(number=7):
@@ -84,14 +84,14 @@ def test_github_report_has_one_metrics_table_with_the_review_activity(github_run
     assert rows["Comments (human · bot)"][1] == "3 👤 · 3 🤖"
     assert rows["Tasks (human · bot)"][1] == "1 👤 · 1 🤖 (1 open)"
     assert rows["Commits"][1] == "2"
-    assert rows["Major/Critical Issues"][1] == "3 (ai 2 · bot 1)"
+    assert rows["Major/Critical Issues"][1] == "2 (ai 1 · bot 1)"
     assert rows["Reviewers"][1] == "1/2 ✅ · 2 🤖"
 
 
 def test_gate_decision_counts_come_from_the_real_findings(github_run):
     _, gate, _ = github_run
-    assert gate["needs_approval"] is True and gate["has_critical_findings"] is True
-    assert (gate["findings_count"], gate["critical_count"], gate["high_count"]) == (3, 1, 1)
+    assert gate["needs_approval"] is True and gate["has_p1_findings"] is True
+    assert (gate["findings_count"], gate["p1_count"], gate["p2_count"]) == (3, 1, 1)
 
 
 def test_bitbucket_and_github_report_the_same_review_metrics(github_run, bitbucket_run):

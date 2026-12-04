@@ -477,8 +477,9 @@ class TestSystemPrompts:
 
     def test_review_prompt_mentions_severity_ranking(self):
         from scripts.common.claude_runner import SYSTEM_PROMPTS
-        assert "CRITICAL" in SYSTEM_PROMPTS["review"]
-        assert "severity" in SYSTEM_PROMPTS["review"]
+        prompt = SYSTEM_PROMPTS["review"]
+        assert "P1 > P2 > P3" in prompt and "QUESTION" in prompt and "severity" in prompt
+        assert not any(old in prompt for old in ("CRITICAL", "HIGH", "MEDIUM"))
 
     def test_default_max_turns_is_50(self):
         import inspect
@@ -895,3 +896,79 @@ class TestModelShellCanRunTheTools:
 def test_the_model_shell_is_told_it_is_headless(monkeypatch):
     monkeypatch.delenv("YGS_HEADLESS", raising=False)
     assert build_claude_env()["YGS_HEADLESS"] == "1"
+
+
+# --- guard hook wiring ---------------------------------------------------------------------
+
+
+class TestGuardSettings:
+    def _write(self, tmp_path, monkeypatch, guard=None, existing=None, pod=True):
+        from scripts.common import claude_runner
+        from scripts.common.claude_runner import write_bedrock_settings
+        app = tmp_path / "app"
+        if pod:
+            app.mkdir(exist_ok=True)
+        monkeypatch.setattr(claude_runner, "GUARD_APP_DIR", app)
+        if guard is None:
+            monkeypatch.delenv("YGS_GUARD", raising=False)
+        else:
+            monkeypatch.setenv("YGS_GUARD", guard)
+        p = tmp_path / ".claude" / "settings.json"
+        if existing is not None:
+            p.parent.mkdir(parents=True)
+            p.write_text(json.dumps(existing))
+        write_bedrock_settings(p)
+        return json.loads(p.read_text())
+
+    def test_guard_hook_on_by_default_and_runs_from_app_dir(self, tmp_path, monkeypatch):
+        entries = self._write(tmp_path, monkeypatch)["hooks"]["PreToolUse"]
+        assert len(entries) == 1
+        assert entries[0]["matcher"] == "Bash|Edit|Write|MultiEdit|NotebookEdit"
+        assert entries[0]["hooks"] == [{"type": "command", "command": self._command(tmp_path)}]
+
+    @staticmethod
+    def _command(tmp_path):
+        policy = tmp_path / ".claude" / "ygs-guard.json"
+        return f"cd {tmp_path / 'app'} && YGS_GUARD_POLICY={policy} python3 -m scripts.guard.pretool"
+
+    def test_trusted_policy_is_written_outside_the_repo_and_covers_workspace(self, tmp_path, monkeypatch):
+        self._write(tmp_path, monkeypatch)
+        policy = json.loads((tmp_path / ".claude" / "ygs-guard.json").read_text())
+        assert policy == {"allowed_paths": ["/workspace/**"]}
+
+    def test_no_hook_outside_a_task_pod(self, tmp_path, monkeypatch):
+        """A hook that cd's into a missing /app fails every Bash call, so it is only installed where /app exists."""
+        now = self._write(tmp_path, monkeypatch, pod=False, existing={"hooks": {"PreToolUse": []}})
+        assert "hooks" not in now
+        assert not (tmp_path / ".claude" / "ygs-guard.json").exists()
+
+    def test_guard_disabled_with_zero(self, tmp_path, monkeypatch):
+        assert "hooks" not in self._write(tmp_path, monkeypatch, guard="0")
+
+    def test_disabling_removes_a_previously_written_guard_hook_only(self, tmp_path, monkeypatch):
+        other = {"matcher": "Read", "hooks": [{"type": "command", "command": "echo hi"}]}
+        self._write(tmp_path, monkeypatch, existing={"hooks": {"PreToolUse": [other]}})
+        now = self._write(tmp_path, monkeypatch, guard="0", existing=None)
+        assert now["hooks"]["PreToolUse"] == [other]
+
+    def test_rewriting_does_not_duplicate_the_hook_and_keeps_other_hooks(self, tmp_path, monkeypatch):
+        other = {"matcher": "Read", "hooks": [{"type": "command", "command": "echo hi"}]}
+        self._write(tmp_path, monkeypatch, existing={"hooks": {"PreToolUse": [other], "Stop": []}})
+        now = self._write(tmp_path, monkeypatch)
+        commands = [h["command"] for e in now["hooks"]["PreToolUse"] for h in e["hooks"]]
+        assert commands.count(self._command(tmp_path)) == 1
+        assert "echo hi" in commands and now["hooks"]["Stop"] == []
+
+    def test_existing_permissions_and_bedrock_env_are_intact(self, tmp_path, monkeypatch):
+        now = self._write(tmp_path, monkeypatch, existing={"permissions": {"allow": ["Bash(ls)"]}})
+        assert now["permissions"] == {"allow": ["Bash(ls)"]}
+        assert now["env"]["CLAUDE_CODE_USE_BEDROCK"] == "1"
+
+
+def test_suite_never_sees_the_real_home():
+    """Tests must not touch the developer's ~/.claude (a leaked guard hook once broke their Bash tool)."""
+    from scripts.common import claude_runner
+
+    assert "pytest" in str(Path.home())
+    assert os.environ["HOME"] == str(Path.home())
+    assert claude_runner._YGS_INSTALLED is True

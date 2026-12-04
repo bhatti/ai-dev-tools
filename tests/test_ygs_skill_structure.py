@@ -1,8 +1,8 @@
-"""Structural checks for the QA / flaky-test skills in the sibling you-got-skills checkout.
+"""Structural checks for the skills that drive ai-dev-tools tooling (QA, flaky-test, PR risk, ticket readiness).
 
-Checks what can be verified without an LLM: frontmatter, referenced files exist, every
-`python3 -m scripts.*` module a skill tells the agent to run really exists here, README registration,
-and a size budget so skills stay cheap to load. Skipped when you-got-skills is not checked out
+Library-wide rules (frontmatter, size, README, references) live in test_ygs_skill_library.py. Here: every
+`python3 -m scripts.*` module a skill tells the agent to run really exists here, documented flags exist, and
+the shared protocols these skills depend on are inlined. Skipped when you-got-skills is not checked out
 (set YGS_SKILLS_DIR to point at it).
 """
 
@@ -22,7 +22,6 @@ from scripts.common.skills import inline_shared_refs
 ROOT = Path(os.environ.get("YGS_SKILLS_DIR") or Path(__file__).resolve().parents[2] / "you-got-skills")
 SKILLS = ["ygs-flaky-test", "ygs-qa", "ygs-pr-risk", "ygs-sprint-ready", "ygs-enrich-ticket"]
 SHARED = ["pr-context.md", "evidence-rules.md", "pr-metrics.md", "ticket-readiness.md", "gate-integrity.md"]
-MAX_SKILL_LINES = 260
 
 pytestmark = pytest.mark.skipif(not (ROOT / "skills").is_dir(), reason="you-got-skills checkout not found")
 
@@ -31,43 +30,8 @@ def _skill_dir(name: str) -> Path:
     return ROOT / "skills" / name
 
 
-def _frontmatter(text: str) -> dict[str, str]:
-    m = re.match(r"^---\n(.*?)\n---\n", text, re.S)
-    assert m, "missing YAML frontmatter"
-    return {k.strip(): v.strip().strip('"') for k, v in (line.split(":", 1) for line in m.group(1).splitlines() if ":" in line)}
-
-
 def _all_text(name: str) -> str:
     return "\n".join(p.read_text(encoding="utf-8") for p in _skill_dir(name).rglob("*.md"))
-
-
-@pytest.mark.parametrize("name", SKILLS)
-def test_frontmatter(name):
-    fm = _frontmatter((_skill_dir(name) / "SKILL.md").read_text(encoding="utf-8"))
-    assert fm["name"] == name
-    assert fm["description"].startswith("Use when"), "description must state the triggering condition"
-    assert len(fm["description"]) <= 500
-    assert not re.search(r"\b(step \d|then run|first,)", fm["description"], re.I), "description must not summarize the workflow"
-
-
-@pytest.mark.parametrize("name", SKILLS)
-def test_size_budget(name):
-    lines = (_skill_dir(name) / "SKILL.md").read_text(encoding="utf-8").count("\n")
-    assert lines <= MAX_SKILL_LINES, f"SKILL.md has {lines} lines; move detail into references/"
-
-
-@pytest.mark.parametrize("name", SKILLS)
-def test_referenced_shared_files_exist_in_inlinable_form(name):
-    text = (_skill_dir(name) / "SKILL.md").read_text(encoding="utf-8")
-    for rel in re.findall(r"~/\.claude/skills/you-got-skills/(skills/[\w./-]+\.md)", text):
-        assert (ROOT / rel).is_file(), f"{name} references missing file {rel}"
-
-
-@pytest.mark.parametrize("name", SKILLS)
-def test_local_reference_files_exist(name):
-    text = (_skill_dir(name) / "SKILL.md").read_text(encoding="utf-8")
-    for rel in set(re.findall(r"`(references/[\w./-]+\.md)`", text)):
-        assert (_skill_dir(name) / rel).is_file(), f"{name} points to missing {rel}"
 
 
 @pytest.mark.parametrize("name", SKILLS)
@@ -77,11 +41,6 @@ def test_python_modules_the_skill_runs_exist(name):
         spec_path = repo / (module.replace(".", "/") + ".py")
         assert spec_path.is_file(), f"{name} runs `python3 -m {module}` but {spec_path} does not exist"
         assert importlib.util.find_spec(module) is not None
-
-
-@pytest.mark.parametrize("name", SKILLS)
-def test_registered_in_readme(name):
-    assert f"`/{name}`" in (ROOT / "README.md").read_text(encoding="utf-8")
 
 
 @pytest.mark.parametrize("shared", SHARED)
@@ -95,15 +54,6 @@ def test_no_dependency_on_a_vendor_cli_or_ci_product(name):
     """The skills must work with plain tools (gh, curl, jq, Playwright, docker); a specific vendor CLI or CI is a hidden prerequisite."""
     hits = re.findall(r"\b(acli|TeamCity)\b", _all_text(name), re.I)
     assert not hits, f"{name} depends on {sorted(set(hits))}"
-
-
-@pytest.fixture()
-def installed_skills(tmp_path, monkeypatch):
-    """Make the real inliner see the checkout as ~/.claude/skills/you-got-skills."""
-    target = tmp_path / ".claude" / "skills"
-    target.mkdir(parents=True)
-    (target / "you-got-skills").symlink_to(ROOT)
-    monkeypatch.setattr(Path, "home", staticmethod(lambda: tmp_path))
 
 
 class TestInlining:
@@ -158,15 +108,15 @@ class TestDry:
         for name in SKILLS:
             for path in [_skill_dir(name) / "SKILL.md", *(_skill_dir(name) / "references").glob("*.md")] if (_skill_dir(name) / "references").is_dir() else [_skill_dir(name) / "SKILL.md"]:
                 for module, rest in re.findall(r"python3 -m (scripts\.[\w.]+)((?:[^\n`]|\\\n)*)", path.read_text(encoding="utf-8")):
-                    if module in ("scripts.qa.env_manager",):
-                        continue  # subcommands with a separate parser per action; covered by test_qa_env_manager
+                    if module in ("scripts.qa.env_manager", "scripts.qa.run_common"):
+                        continue  # subcommands with a separate parser per action; covered by test_qa_env_manager / test_qa_run_common
                     if module not in helps:
                         helps[module] = subprocess.run([sys.executable, "-m", module, "--help"], cwd=repo, capture_output=True, text=True, timeout=60).stdout
                     for flag in set(re.findall(r"(?<![\w-])(--[a-z][a-z-]+)", rest.split(" -- ")[0].split(" #")[0])):
                         assert re.search(rf"(?<![\w-]){re.escape(flag)}(?![\w-])", helps[module]), f"{path.name}: `{module} {flag}` is documented but --help of the tool does not list {flag}"
 
 
-@pytest.mark.parametrize("name", ["ygs-code-review", "ygs-review-pr", "ygs-review-deep", "ygs-review-ready", "ygs-ship"])
+@pytest.mark.parametrize("name", ["ygs-code-review", "ygs-review-pr", "ygs-review-deep", "ygs-review-ready", "ygs-ship", "ygs-qa"])
 def test_review_and_ship_skills_apply_the_gate_integrity_scan(name):
     """The scan lives once in shared/gate-integrity.md; each gate that judges a diff points at it (directly or through hygiene-checks)."""
     text = (_skill_dir(name) / "SKILL.md").read_text(encoding="utf-8")

@@ -24,6 +24,7 @@ import re
 import sys
 
 from scripts.common.config import get_workspace_dir, load_config
+from scripts.common.severity import LEVELS
 from scripts.common.slack_format import build_artifact_links, build_md_report_header, format_for_slack, is_full_report
 from scripts.standup.slack_client import post_report
 
@@ -98,14 +99,14 @@ def _build_slack_digest(findings: dict, report_md: str, changelog_line: str = ""
 
         if shipped:
             lines.append("*Shipped Gaps (Merged)*")
-            for f in sorted(shipped, key=lambda x: _sev_rank(x.get("severity", "LOW"))):
+            for f in sorted(shipped, key=lambda x: _sev_rank(x["severity"])):
                 prs = ", ".join(f"#{p}" for p in (f.get("prs") or [f.get("pr_number", "")])) if f.get("prs") or f.get("pr_number") else ""
                 lines.append(f"• [{f.get('severity', '?')}] {f.get('title', '?')}" + (f" — {prs}" if prs else ""))
             lines.append("")
 
         if in_flight:
             lines.append("*In-Flight Concerns (Open)*")
-            for f in sorted(in_flight, key=lambda x: _sev_rank(x.get("severity", "LOW"))):
+            for f in sorted(in_flight, key=lambda x: _sev_rank(x["severity"])):
                 prs = ", ".join(f"#{p}" for p in (f.get("prs") or [f.get("pr_number", "")])) if f.get("prs") or f.get("pr_number") else ""
                 lines.append(f"• [{f.get('severity', '?')}] {f.get('title', '?')}" + (f" — {prs}" if prs else ""))
             lines.append("")
@@ -235,8 +236,8 @@ def _append_trimmed_sections(lines: list[str], report_md: str) -> None:
 
 
 def _sev_rank(severity: str) -> int:
-    """Sort key: CRITICAL=0, HIGH=1, MEDIUM=2, LOW=3."""
-    return {"CRITICAL": 0, "HIGH": 1, "MEDIUM": 2, "LOW": 3}.get(severity.upper(), 4)
+    """Sort key: P1=0, P2=1, P3=2; an unknown severity raises ValueError."""
+    return LEVELS.index(severity)
 
 
 def _strip_verbose_sections(text: str) -> str:

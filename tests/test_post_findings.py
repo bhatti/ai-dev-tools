@@ -123,7 +123,7 @@ class TestRenderReportMdDesignMetrics:
             design_metrics={"srp_violations": 1, "dip_violations": 0, "adp_cycles": 0,
                             "layer_violations": 0, "avg_instability": 0.4,
                             "hotspot_coupling": False, "readability_score": 7, "isp_violations": 0},
-            findings=[{"severity": "MEDIUM", "title": "test finding", "file": "a.py"}],
+            findings=[{"severity": "P2", "title": "test finding", "file": "a.py"}],
         )
         md = render_report_md(findings)
         dm_pos = md.index("## Design Quality Metrics")
@@ -136,7 +136,7 @@ class TestRenderReportMdDesignMetrics:
             design_metrics={"srp_violations": 0, "dip_violations": 0, "adp_cycles": 0,
                             "layer_violations": 0, "avg_instability": 0.3,
                             "hotspot_coupling": False, "readability_score": 8, "isp_violations": 0},
-            findings=[{"severity": "HIGH", "title": "missing interface", "file": "svc.py", "line": 42,
+            findings=[{"severity": "P1", "title": "missing interface", "file": "svc.py", "line": 42,
                        "description": "Service couples to DB directly.", "fix": "Use repository interface."}],
         )
         md = render_report_md(findings)

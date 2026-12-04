@@ -124,7 +124,7 @@ _CLAUDE_METRIC_ROWS: dict[str, tuple[str, str, str]] = {
     "spec_coverage_pct": ("Spec Coverage", "≥80% healthy", "% PRs with linked issue + testable requirements (Jira AC or prose describing expected behavior)"),
     "ci_catch_rate": ("CI Catch Rate", "pipeline health", "% failures caught by CI bots (build/test/lint) vs total issues found — higher = less manual debugging"),
     "code_review_skill_catch_rate": ("Review Skill Catch Rate", ">60% healthy", "Bot+Claude code-quality findings ÷ (bot+Claude+human catches) — measures tooling effectiveness"),
-    "bot_finding_follow_through_rate": ("Bot Follow-Through", ">90% healthy", "% MAJOR/CRITICAL bot findings addressed before merge — measures code review discipline"),
+    "bot_finding_follow_through_rate": ("Bot Follow-Through", ">90% healthy", "% P1 bot findings addressed before merge — measures code review discipline"),
     "human_review_burden": ("Human Review Burden", "<40% healthy", "% code-quality issues caught only by humans (not by any bot in same PR) — lower = better tooling"),
     "security_review_invocation_rate": ("Security Review Rate", "100% target", "% PRs touching authn/authz/crypto paths that received dedicated security review"),
     "rubber_stamp_rate": ("Rubber-Stamp Rate", "≤10% healthy", "% approved PRs where ≥1 approver left zero substantive comments (LGTM/emoji only)"),
@@ -569,7 +569,7 @@ Before writing ANY finding, check the PR's `state` field. State changes both the
   1. Prefix every finding title with `[OPEN PR]` so readers immediately know the risk has not landed yet.
   2. Use future-tense or conditional language: "if merged as-is", "author should address before merge", "review should verify X before approving".
   3. **Do NOT use language like "must resolve before merging" with the same urgency as merged risks** — that implies the finding is blocking, which is the reviewer's call, not yours.
-  4. Cap the severity of open PR findings at HIGH (never CRITICAL) UNLESS the finding represents a pattern seen across 3+ PRs. A single open PR with a serious issue is a review concern, not a systemic CRITICAL finding.
+  4. Cap the severity of open PR findings at P2 (never P1) UNLESS the finding represents a pattern seen across 3+ PRs. A single open PR with a serious issue is a review concern, not a systemic P1 finding.
   5. In the executive summary, clearly separate: "Already shipped (merged PRs)" from "In-flight concerns (open PRs)".
 
 - **state=declined** — This PR was REJECTED. The review process WORKED. **DO NOT generate "merged without review" or "scope explosion that landed" findings for declined PRs.** A declined bot-authored PR with zero reviewers is evidence the process caught an issue, not evidence of a gap. Only flag a declined PR if it had zero review activity AND zero comments before decline (pure rubber-stamp decline of a bad PR without any engagement).
@@ -584,7 +584,7 @@ Use the PR data to identify patterns, then verify findings by examining the actu
 
 {pr_context}
 
-## CRITICAL: Analyze ALL {n_prs} PRs
+## REQUIRED: Analyze ALL {n_prs} PRs
 
 You MUST analyze EVERY PR in the data above -- not just a handful of interesting ones.
 A common failure mode is deeply analyzing 8-10 PRs and ignoring the rest. This is NOT acceptable.
@@ -598,7 +598,7 @@ For EVERY PR:
 Then synthesize cross-PR patterns. The value of this audit is the patterns across ALL {n_prs} PRs,
 not a deep-dive into a few.
 
-## CRITICAL: Pattern frequency determines finding priority
+## REQUIRED: Pattern frequency determines finding priority
 
 A finding seen in 1 PR is an observation. A finding seen in 3+ PRs is a systemic gap worth acting on.
 - **PRIORITIZE** patterns appearing in 3+ PRs — these are the only ones worth skill changes
@@ -606,7 +606,7 @@ A finding seen in 1 PR is an observation. A finding seen in 3+ PRs is a systemic
 - **QUANTIFY** every finding in the executive summary: "X/{n_prs} PRs missing Y" not "some PRs lacked Y"
 - For each finding in the report, state its frequency explicitly: "8/{n_prs} PRs", "seen in PRs #12, #34, #67"
 
-## CRITICAL: Classify each gap by type and impact
+## REQUIRED: Classify each gap by type and impact
 
 For every finding, classify it along two axes:
 
@@ -622,7 +622,7 @@ For every finding, classify it along two axes:
 
 State both classifications in each finding. Example: "gap_type: team_skill, impact: increases_risk"
 
-## CRITICAL: Acceptance criteria detection — no false positives
+## REQUIRED: Acceptance criteria detection — no false positives
 
 The `has_acceptance_criteria` field in the pre-computed data has three possible values:
 - `true` — semantic detection found AC (checkboxes, BDD, numbered requirements, etc.)
@@ -640,7 +640,7 @@ flag it as "AC missing". Do NOT include it in the AC coverage denominator. Treat
 **Never report "X/N PRs missing AC" when many of those X are access-denied issues** — that is a false
 positive. Only count PRs where you can actually read the issue and confirm it lacks AC.
 
-## CRITICAL: Include PR IDs everywhere
+## REQUIRED: Include PR IDs everywhere
 
 Every finding MUST reference specific PR numbers (e.g., "PR #1468", "PRs #1554, #1533").
 The report header MUST include the count of PRs analyzed.
@@ -665,14 +665,14 @@ Beyond the 4 specialist dimensions, also check for:
   `Rubber-stamp approvers` list. Use these directly instead of manually scanning comment text.
   Rubber-stamp = approver who left zero substantive comments (silent approval, LGTM, +1, looks good,
   ship it, emoji-only, or other single-phrase approvals with no technical content).
-  Rubber-stamp on HIGH blast-radius (auth/billing/query-engine/infra/config) = HIGH finding.
+  Rubber-stamp on HIGH blast-radius (auth/billing/query-engine/infra/config) = P2 finding.
   Rubber-stamp on LOW blast-radius = informational only. Always distinguish from "no human review" —
   rubber-stamp means PRESENT but shallow; no review means ABSENT entirely.
 - **Bot-authored PRs**: Each PR includes a pre-computed `Author type: AI/bot-authored PR` flag.
   Bot-authored PRs require ≥1 substantive human comment from a reviewer who can verify correctness.
   Silent approval or LGTM on a bot-authored PR is insufficient — bots optimize for stated spec and
-  miss emergent interactions. Flag bot-authored PRs with 0 substantive comments as MEDIUM risk;
-  flag bot-authored PRs touching high-blast-radius files with 0 substantive comments as HIGH.
+  miss emergent interactions. Flag bot-authored PRs with 0 substantive comments as P3 risk;
+  flag bot-authored PRs touching high-blast-radius files with 0 substantive comments as P2.
 - **Recommendations must NOT cite arbitrary LOC thresholds or repo-specific directory paths.**
   Write recommendations in terms of risk categories (e.g., "PRs touching auth, feature flags,
   or infra should require ≥1 human reviewer") not specific numbers and paths ("PRs with >400 LOC
@@ -714,7 +714,7 @@ and what was lacking across all PRs:
 
 Rate each as Strong/Developing/Gap based on evidence from the PR data.
 
-## CRITICAL: Security skill recommendations
+## REQUIRED: Security skill recommendations
 
 When reporting on security review coverage:
 - Check whether the repo has a `.claude/skills/security-review/` skill (or similar) before
@@ -752,8 +752,8 @@ Write these files using relative paths from the repo root (the `reports/` symlin
    - **Findings structure — separate shipped from in-flight**:
      - First section: **Shipped gaps (merged PRs)** — risks already in the codebase, highest urgency
      - Second section: **In-flight concerns (open PRs)** — prefixed `[OPEN PR]`, lower urgency, conditional language
-     - Within each section: Critical/High/Medium/Low, every finding title includes PR count + IDs
-     e.g. "## HIGH: Missing error handling in async paths (6/{n_prs} PRs: #123, #145, #167, #189, #201, #223)"
+     - Within each section: P1/P2/P3, every finding title includes PR count + IDs
+     e.g. "## P2: Missing error handling in async paths (6/{n_prs} PRs: #123, #145, #167, #189, #201, #223)"
      Each finding must state: gap_type, impact_type, evidence (specific PRs + what was observed),
      and a concrete recommendation targeting that specific pattern
      - Open PR findings use language like: "if merged as-is", "author should address", "review should verify"
@@ -773,7 +773,7 @@ Write these files using relative paths from the repo root (the `reports/` symlin
    {{"repo":"{repo_label}","branch":"{branch}","prs_analyzed":{n_prs},"focus":"{focus}",
     "pr_ids":"{pr_ids}","date_from":"{date_from}","date_to":"{date_to}","jiras_reviewed":{jiras_reviewed},
     "spec_gap_count":N,"design_gap_count":N,"skill_gap_count":N,"practice_gap_count":N,
-    "findings":[{{"severity":"CRITICAL|HIGH|MEDIUM|LOW","category":"spec|design|skill|practice",
+    "findings":[{{"severity":"P1|P2|P3","category":"spec|design|skill|practice",
       "gap_type":"team_skill|process|tooling","impact_type":"blocks_delivery|slows_delivery|increases_risk",
       "frequency":N,"pr_number":N,"prs":[N,M],"pr_state":"merged|open|declined","title":"...","evidence":"specific finding","recommendation":"specific action"}}],
     "patterns":[{{"pattern":"description","frequency":N,"prs":[1,2,3],"gap_type":"team_skill|process|tooling","recommendation":"..."}}],
@@ -791,10 +791,9 @@ Write these files using relative paths from the repo root (the `reports/` symlin
    Metrics that are Claude-assessed (everything above except the pr_state_*, size and bucket counts) must be a number or null; use null for one you could not assess (never an estimate, never 0): the report shows it as "not assessed".
 
    Severity definitions (use these — do not invent your own):
-   - CRITICAL: security vulnerability, data loss, or production outage risk
-   - HIGH: incorrect behavior shipped to users, or gap seen in 5+ PRs causing rework
-   - MEDIUM: gap seen in 3-4 PRs that slows delivery or increases risk
-   - LOW: gap seen in 1-2 PRs, or a style/process issue with minimal impact
+   - P1: security vulnerability, data loss, production outage risk, or incorrect behavior shipped to users
+   - P2: gap seen in 3+ PRs that causes rework, slows delivery or increases risk
+   - P3: gap seen in 1-2 PRs, or a style/process issue with minimal impact
 
 3. `reports/skill_improvements.json` -- Proposed improvements grounded ONLY in observed patterns:
    {{"repo_skill_changes":[{{"action":"update|create","file_path":"relative/path","description":"one-line summary","reason":"gap + 3+ PR citations","content_to_add":"for update: NEW section only","full_content":"for create: complete file"}}],
@@ -805,7 +804,7 @@ Write these files using relative paths from the repo root (the `reports/` symlin
    - For action=update: set `content_to_add` to ONLY the new section/rule to add. Set `full_content` to null.
    - For action=create: set `full_content` to the complete new file content. Set `content_to_add` to null.
 
-   CRITICAL RULES for skill_improvements:
+   STRICT RULES for skill_improvements:
    - **ALL `file_path` values MUST be under `.claude/skills/` in the audited repo.**
      Do NOT propose changes to any other directory (e.g. third-party tool config dirs, `.github/`,
      `CODEOWNERS`). Only the local repo's `.claude/skills/` directory is in scope.

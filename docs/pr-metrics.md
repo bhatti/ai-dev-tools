@@ -8,7 +8,7 @@ metrics for GitHub and Bitbucket/Jira PRs, from one definition. Skill-side defin
 |--------|---------|
 | Comments (human · bot) | Inline + top-level review comments and review summaries, deleted ones excluded |
 | Tasks (human · bot, open) | Bitbucket PR tasks by creator; GitHub review threads by who started them; bots counted separately |
-| Major/Critical issues | CRITICAL + HIGH from AI review findings, bot comments and human comments (`severity.py` markers), shown by source |
+| Major/Critical issues | P1 from in-PR AI review findings, bot comments and human comments (`severity.py` markers), shown by source |
 | Reviewers | Assigned + review authors + commenters minus the PR author; **bot reviewers that only commented count**; humans and bots separate |
 | Commits | Commits excluding merge commits (2+ parents) so base-branch merges are not churn |
 
@@ -17,7 +17,7 @@ metrics for GitHub and Bitbucket/Jira PRs, from one definition. Skill-side defin
 | Module | Role |
 |--------|------|
 | `scripts/common/actors.py` | human / review bot / CI bot, from the tracker's account type (GitHub `Bot`, Bitbucket `app`) then names and body markers |
-| `scripts/common/severity.py` | `count_findings`, `comment_severity`: the one definition of "major/critical" |
+| `scripts/common/severity.py` | `count_findings`, `comment_severity`: the one definition of "major" (P1) |
 | `scripts/common/pr_signals/` | fetches the metrics: `github.py` (batched GraphQL), `bitbucket.py` (REST, conditional calls), `retry.py` (429/5xx backoff), per-run cache `pr_signals.json` |
 | `scripts/common/pr_metrics.py` | the metric registry; `build_pr_table` (per-PR table), `build_single_pr_metrics` (the one single-PR table), `aggregate_rows` (dashboard rows), `enrich_with_signals` |
 | `scripts/mq/gate_check.py` | gate decision from `risk_score.json` + `reports/findings.json` |

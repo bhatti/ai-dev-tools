@@ -19,7 +19,7 @@ def _run_post(tmp_path: Path, config_overrides: dict, *, has_summary: bool = Tru
     if has_summary:
         (reports_dir / "slack_summary.md").write_text(summary_text, encoding="utf-8")
 
-    findings = {"critical_count": 1, "high_count": 2, "repo": "org/repo", "branch": "main",
+    findings = {"p1_count": 1, "p2_count": 2, "repo": "org/repo", "branch": "main",
                 "commits_analyzed": 500}
     (reports_dir / "audit_findings.json").write_text(json.dumps(findings), encoding="utf-8")
 
@@ -103,7 +103,7 @@ class TestPostAuditSlackBodySelection:
         (reports_dir / "audit_report.md").write_text("## Codebase Audit\nContent.\n", encoding="utf-8")
         (reports_dir / "slack_summary.md").write_text("Digest.\n", encoding="utf-8")
         findings = {
-            "critical_count": 2, "high_count": 5, "repo": "org/repo", "branch": "main",
+            "p1_count": 2, "p2_count": 5, "repo": "org/repo", "branch": "main",
             "commits_analyzed": 120,
             "commit_from": "abc1234", "commit_from_date": "2026-03-01",
             "commit_to": "def5678", "commit_to_date": "2026-09-16",
@@ -124,4 +124,4 @@ class TestPostAuditSlackBodySelection:
         assert "def5678" in md
         assert "2026-03-01" in md
         assert "2026-09-16" in md
-        assert "2 critical · 5 high" in md
+        assert "2 P1 · 5 P2" in md

@@ -8,40 +8,54 @@ from scripts.common import severity as sv
 
 
 class TestCountFindings:
-    def test_counts_by_level_case_insensitively(self):
-        f = [{"severity": "CRITICAL"}, {"severity": "critical"}, {"severity": "High"}, {"severity": "MEDIUM"}, {"severity": "low"}]
-        assert sv.count_findings(f) == {"critical": 2, "high": 1, "medium": 1, "low": 1, "total": 5, "major": 3}
+    def test_counts_by_level(self):
+        f = [{"severity": "P1"}, {"severity": "P1"}, {"severity": "P2"}, {"severity": "P3"}, {"severity": "QUESTION"}]
+        assert sv.count_findings(f) == {"p1": 2, "p2": 1, "p3": 1, "questions": 1, "total": 5, "major": 2}
 
-    def test_vendor_words_fold_onto_our_scale(self):
-        f = [{"severity": "BLOCKER"}, {"severity": "major"}, {"severity": "minor"}, {"severity": "info"}]
-        c = sv.count_findings(f)
-        assert (c["critical"], c["high"], c["low"], c["major"]) == (1, 1, 2, 2)
+    def test_question_is_not_a_severity_and_never_major(self):
+        c = sv.count_findings([{"severity": "QUESTION"}, {"severity": "QUESTION"}])
+        assert (c["questions"], c["major"], c["p1"], c["total"]) == (2, 0, 0, 2)
 
-    def test_unknown_and_missing_severity_count_only_in_total(self):
-        c = sv.count_findings([{"severity": "weird"}, {}])
-        assert c["total"] == 2 and c["major"] == 0
+    def test_adjacent_findings_are_excluded_from_every_count(self):
+        c = sv.count_findings([{"severity": "P1", "in_pr": False}, {"severity": "QUESTION", "in_pr": False}, {"severity": "P2"}])
+        assert c == {"p1": 0, "p2": 1, "p3": 0, "questions": 0, "total": 1, "major": 0}
+
+    def test_in_pr_true_or_absent_counts(self):
+        assert sv.count_findings([{"severity": "P1", "in_pr": True}, {"severity": "P1"}])["major"] == 2
+
+    @pytest.mark.parametrize("bad", ["CRITICAL", "HIGH", "MEDIUM", "LOW", "p1", "weird", "", None])
+    def test_unknown_severity_raises_with_allowed_values(self, bad):
+        with pytest.raises(ValueError, match="P1, P2, P3, QUESTION"):
+            sv.count_findings([{"severity": bad}])
+
+    def test_missing_severity_raises(self):
+        with pytest.raises(ValueError):
+            sv.count_findings([{}])
 
     @pytest.mark.parametrize("empty", [None, []])
     def test_empty(self, empty):
-        assert sv.count_findings(empty) == {"critical": 0, "high": 0, "medium": 0, "low": 0, "total": 0, "major": 0}
+        assert sv.count_findings(empty) == {"p1": 0, "p2": 0, "p3": 0, "questions": 0, "total": 0, "major": 0}
+
+    def test_levels(self):
+        assert sv.LEVELS == ("P1", "P2", "P3")
 
 
 class TestCommentSeverity:
     @pytest.mark.parametrize("body,expected", [
-        ("Severity: Critical — SQL injection", "CRITICAL"),
-        ("[BLOCKER] leaks the token", "CRITICAL"),
-        ("**Critical**: race in the cache", "CRITICAL"),
-        ("🔴 Potential issue: nil deref", "CRITICAL"),
-        ("🔴 Critical: leaks the token", "CRITICAL"),
-        ("P0: data loss", "CRITICAL"),
-        ("[P0] data loss", "CRITICAL"),
-        ("Critical: this deletes rows", "CRITICAL"),
-        ("## Major\nunbounded retry", "HIGH"),
-        ("severity - high", "HIGH"),
-        ("🟠 Major: missing auth check", "HIGH"),
-        ("(P1) regression", "HIGH"),
-        ("High - missing validation", "HIGH"),
-        ("[high] timeout is 0", "HIGH"),
+        ("Severity: Critical — SQL injection", "P1"),
+        ("[BLOCKER] leaks the token", "P1"),
+        ("**Critical**: race in the cache", "P1"),
+        ("🔴 Potential issue: nil deref", "P1"),
+        ("🔴 Critical: leaks the token", "P1"),
+        ("P0: data loss", "P1"),
+        ("[P0] data loss", "P1"),
+        ("Critical: this deletes rows", "P1"),
+        ("## Major\nunbounded retry", "P1"),
+        ("severity - high", "P1"),
+        ("🟠 Major: missing auth check", "P1"),
+        ("(P1) regression", "P1"),
+        ("High - missing validation", "P1"),
+        ("[high] timeout is 0", "P1"),
     ])
     def test_markers(self, body, expected):
         assert sv.comment_severity(body) == expected
@@ -54,5 +68,5 @@ class TestCommentSeverity:
     def test_ordinary_prose_is_not_flagged(self, body):
         assert sv.comment_severity(body) == ""
 
-    def test_critical_wins_over_high(self):
-        assert sv.comment_severity("[critical] and also [high]") == "CRITICAL"
+    def test_any_marker_is_p1(self):
+        assert sv.comment_severity("[critical] and also [high]") == "P1"

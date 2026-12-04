@@ -80,13 +80,13 @@ _SAMPLE_FINDINGS = {
     "date_from": "2026-08-06", "date_to": "2026-09-29",
     "jiras_reviewed": 100,
     "findings": [
-        {"severity": "HIGH", "category": "practice", "title": "XL PRs merged with zero review",
+        {"severity": "P2", "category": "practice", "title": "XL PRs merged with zero review",
          "pr_state": "merged", "prs": [45832, 45439]},
-        {"severity": "MEDIUM", "category": "practice", "title": "Stale merged PRs",
+        {"severity": "P3", "category": "practice", "title": "Stale merged PRs",
          "pr_state": "merged", "prs": [44799, 45245]},
-        {"severity": "HIGH", "category": "design", "title": "Conflicting HB socket-fix",
+        {"severity": "P2", "category": "design", "title": "Conflicting HB socket-fix",
          "pr_state": "open", "prs": [48611, 49274]},
-        {"severity": "HIGH", "category": "practice", "title": "Bot PR stale 56d",
+        {"severity": "P2", "category": "practice", "title": "Bot PR stale 56d",
          "pr_state": "open", "prs": [45619]},
     ],
     "skills_assessment": {

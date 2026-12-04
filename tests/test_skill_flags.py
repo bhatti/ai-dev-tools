@@ -554,6 +554,13 @@ class TestUrlInferenceIsConservative:
         assert parse_skill_flags("ygs-qa --baseline-url http://x https://github.com/org/repo/pull/12").repo == ""
 
 
+class TestReproShortcut:
+    def test_the_repro_route_prefix_reaches_the_skill_as_its_own_flag(self):
+        """`repro <key> --baseline-url U` is routed as `ygs-qa --repro <key> --baseline-url U`: the skill name stays, the flags pass through."""
+        f = parse_skill_flags("ygs-qa --repro ABC-123 --baseline-url http://base")
+        assert f.skill == "ygs-qa" and f.instructions == "--repro ABC-123 --baseline-url http://base"
+
+
 class TestIssueKeyArgument:
     def test_a_jira_key_is_an_identifier_not_a_repository(self):
         f = parse_skill_flags("ygs-qa ABC-123")

@@ -22,7 +22,7 @@ SAMPLE_FINDINGS = {
     "verdict": "REQUEST_CHANGES",
     "findings": [
         {
-            "severity": "HIGH",
+            "severity": "P1",
             "confidence": "HIGH",
             "title": "SQL injection risk",
             "file": "db.py",
@@ -32,7 +32,7 @@ SAMPLE_FINDINGS = {
             "fix": "Use parameterized queries",
         },
         {
-            "severity": "MEDIUM",
+            "severity": "P2",
             "confidence": "MEDIUM",
             "title": "Missing timeout",
             "file": "client.py",
@@ -76,10 +76,23 @@ def test_parse_bitbucket_pr():
 
 def test_format_review_body_contains_severity():
     body = _format_review_body(SAMPLE_FINDINGS)
-    assert "HIGH" in body
-    assert "MEDIUM" in body
+    assert body.index("### P1") < body.index("### P2")
     assert "SQL injection risk" in body
     assert "db.py:42" in body
+
+
+def test_format_review_body_orders_levels_and_separates_adjacent():
+    findings = {"verdict": "COMMENT", "findings": [
+        {"severity": "QUESTION", "title": "q"}, {"severity": "P3", "title": "t3"},
+        {"severity": "P1", "in_pr": False, "title": "adj"}, {"severity": "P2", "title": "t2"}, {"severity": "P1", "title": "t1"}]}
+    body = _format_review_body(findings)
+    order = [body.index(t) for t in ("### P1\n\n**t1", "### P2", "### P3", "### QUESTION", "## Adjacent issues (not in this PR)", "**adj")]
+    assert order == sorted(order)
+
+
+def test_format_review_body_unknown_severity_raises():
+    with pytest.raises(ValueError):
+        _format_review_body({"findings": [{"severity": "HIGH", "title": "x"}]})
 
 
 def test_format_review_body_uses_reply_when_not_confirm():
@@ -91,7 +104,7 @@ def test_format_review_body_uses_reply_when_not_confirm():
 def test_format_review_body_confirm_words_use_default():
     """'post it' should produce the default formatted body."""
     body = _format_review_body(SAMPLE_FINDINGS, edits="post it")
-    assert "HIGH" in body
+    assert "### P1" in body
     assert "SQL injection risk" in body
 
 
@@ -254,7 +267,7 @@ def test_verify_exits_3_and_reposts_block_kit(mock_post, mock_verify, tmp_worksp
 
     # _verify_findings returns one fewer finding
     slim_findings = dict(SAMPLE_FINDINGS)
-    slim_findings["findings"] = [SAMPLE_FINDINGS["findings"][0]]  # only HIGH kept
+    slim_findings["findings"] = [SAMPLE_FINDINGS["findings"][0]]  # only P1 kept
     slim_findings["verdict"] = "REQUEST_CHANGES"
     mock_verify.return_value = slim_findings
 

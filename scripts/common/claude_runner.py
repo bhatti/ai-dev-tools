@@ -43,6 +43,9 @@ SKILL_DIR_CANDIDATES = (".claude/skills", "skills", ".skills")
 
 # Cached across multiple run_claude() calls in the same pod — YGS only cloned once.
 _YGS_INSTALLED: bool = False
+# The image WORKDIR the guard hook runs from. It exists only inside task pods; on any other machine the hook could
+# not start and would fail every Bash call, so it is not installed there.
+GUARD_APP_DIR = Path("/app")
 # Markdown list of installed skills injected into every run_claude() system prompt.
 _SKILLS_INVENTORY: str = ""
 # Header line inside _SKILLS_INVENTORY — extracted as a constant so run_claude()'s
@@ -192,7 +195,36 @@ def write_bedrock_settings(settings_path: Path) -> None:
         **model_env(),
     })
     settings_path.parent.mkdir(parents=True, exist_ok=True)
+    _apply_guard_hook(settings, settings_path)
     settings_path.write_text(_json.dumps(settings, indent=2), encoding="utf-8")
+
+
+def _apply_guard_hook(settings: dict, settings_path: Path) -> None:
+    """Install the PreToolUse guard (scripts.guard.pretool) unless YGS_GUARD=0 or this is not a task pod (no /app).
+
+    Idempotent: a guard entry from an earlier run is replaced, other hooks are left alone. The
+    hook runs from /app (the image WORKDIR) so `python3 -m scripts.guard.pretool` resolves. Its
+    policy is a trusted file next to settings.json, never the cloned repo's own .ygs/guard.json
+    (a PR could ship one that disables the rules). Skills write under /workspace and /tmp only,
+    so file-tool writes are confined to those.
+    """
+    import json as _json
+    from scripts.guard.pretool import HOOK_COMMAND, POLICY_ENV, hook_settings
+
+    hooks = settings.setdefault("hooks", {})
+    entries = [e for e in hooks.get("PreToolUse", [])
+               if not any(h.get("command", "").endswith(HOOK_COMMAND) for h in e.get("hooks", []))]
+    if os.environ.get("YGS_GUARD", "1") != "0" and GUARD_APP_DIR.is_dir():
+        policy_path = settings_path.parent / "ygs-guard.json"
+        policy_path.write_text(_json.dumps({"allowed_paths": ["/workspace/**"]}, indent=2), encoding="utf-8")
+        command = f"cd {GUARD_APP_DIR} && {POLICY_ENV}={policy_path} {HOOK_COMMAND}"
+        entries += hook_settings(command)["hooks"]["PreToolUse"]
+    if entries:
+        hooks["PreToolUse"] = entries
+    else:
+        hooks.pop("PreToolUse", None)
+    if not hooks:
+        settings.pop("hooks")
 
 
 def _install_via_skills_cli(repo_ref: str, skills_base: Path) -> None:
@@ -592,14 +624,14 @@ SYSTEM_PROMPTS = {
     "review": (
         "You are a high-efficiency principal engineer performing a security and correctness code review. "
         "Your goal is to minimize token usage while maximizing accuracy. "
-        "Identify real defects only — no style nitpicks. Rank by severity: CRITICAL > HIGH > MEDIUM > LOW. "
-        "Severity: CRITICAL=exploitable security issue or data loss, HIGH=incorrect behavior affecting users, "
-        "MEDIUM=maintainability/performance risk (includes CC>10, cyclic deps, sloppiness patterns), LOW=style/convention. "
-        "Never rate style issues as HIGH or above. "
+        "Identify real defects only — no style nitpicks. Rank by severity: P1 > P2 > P3. "
+        "P1=must fix before merge (wrong behavior, data loss, security hole, bypassed trust boundary, uncapped spend, outage risk), "
+        "P2=real defect or maintenance risk, P3=optional improvement. A claim you cannot prove is a QUESTION, not a severity. "
+        "Never rate style issues above P3. "
         "Quality checklist (apply to changed code): "
-        "CC>15=HIGH/MUST; CC>10=MEDIUM/SHOULD; cyclic imports=HIGH; wrong dependency direction (domain importing infra)=HIGH; "
-        "2+ verbosity anti-patterns in same diff (trivial delegators, wrappers-of-wrappers)=MEDIUM; "
-        "missing timeout on external calls=MEDIUM; ungated debug log=MEDIUM; hardcoded secret=CRITICAL. "
+        "CC>15=P2; CC>10=P3; cyclic imports=P2; wrong dependency direction (domain importing infra)=P2; "
+        "2+ verbosity anti-patterns in same diff (trivial delegators, wrappers-of-wrappers)=P3; "
+        "missing timeout on external calls=P2; ungated debug log=P3; hardcoded secret=P1. "
         "One line per finding. Write findings.json when done."
         + _TOKEN_EFFICIENCY_RULES
     ),
@@ -616,7 +648,7 @@ SYSTEM_PROMPTS = {
         "You are a high-efficiency principal engineer running a systematic cross-PR audit. "
         "Your job is pattern detection across many PRs — not single-PR defects. "
         "Every finding requires evidence from the actual PR data. No speculation. "
-        "CRITICAL no-false-positive rules: "
+        "STRICT no-false-positive rules: "
         "(1) If a Jira issue shows 'access denied', you have NO data about it — do not flag it as 'missing AC' or any other gap. "
         "(2) For review adequacy, use blast-radius (auth/ACL/flags/config/infra changes) as the primary criterion — not just LOC. A 2-line ACL change can be higher risk than a 300-line refactor. "
         "(3) Every finding must cite specific PR numbers and exact evidence from those PRs. "
@@ -627,11 +659,11 @@ SYSTEM_PROMPTS = {
         "Rubber-stamp = approver left zero substantive comments (silent approval, LGTM, +1, looks good, emoji-only). "
         "ONLY flag rubber-stamp as a finding on HIGH blast-radius changes (auth/billing/query-engine/infra/config/feature-flags). "
         "Rubber-stamp on low-risk, self-contained changes is ACCEPTABLE and should NOT be flagged. "
-        "Severity: rubber-stamp on HIGH blast-radius = HIGH; on MEDIUM blast-radius = MEDIUM; on LOW blast-radius = skip. "
+        "Severity: rubber-stamp on HIGH blast-radius = P2; on MEDIUM blast-radius = P3; on LOW blast-radius = skip. "
         "(8) Bot-authored PRs: use the pre-computed 'Author type: AI/bot-authored PR' field. "
         "Bot-authored PRs require at minimum 1 substantive human comment from a reviewer who can verify correctness — "
-        "not just a silent approval or LGTM. Flag bot-authored PRs with 0 substantive comments as MEDIUM+ risk. "
-        "Distinguish: 'no review on bot PR' (MEDIUM — higher bar needed for bots) vs 'no review on human PR' (informational if low blast-radius). "
+        "not just a silent approval or LGTM. Flag bot-authored PRs with 0 substantive comments as P3+ risk. "
+        "Distinguish: 'no review on bot PR' (P3 — higher bar needed for bots) vs 'no review on human PR' (informational if low blast-radius). "
         "Distinguish CI automation (build bots) from code-review automation (AI reviewers) — "
         "CI bots catch build/type errors; review bots catch logical/security/design issues. Report separate catch rates. "
         "The most valuable findings are systemic: the same gap in 3+ PRs. "

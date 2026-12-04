@@ -12,6 +12,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+from scripts.common.git_utils import git_env
+
 
 def resolve_repo_url(config: dict, explicit_url: str | None = None) -> str | None:
     """Return the git clone URL for the target repo, or None if unresolvable.
@@ -102,7 +104,7 @@ def clone_for_audit(repo_url: str, branch: str, dest: Path, depth: int = 500) ->
             cmd += ["--branch", try_branch]
         cmd += [repo_url, str(dest)]
         try:
-            subprocess.run(cmd, capture_output=True, timeout=300, check=True)
+            subprocess.run(cmd, capture_output=True, timeout=300, check=True, env=git_env())
             # Detect actual branch from the clone
             res = subprocess.run(
                 ["git", "rev-parse", "--abbrev-ref", "HEAD"],

@@ -23,6 +23,7 @@ from scripts.common.artifacts import read_json
 from scripts.common.claude_runner import run_claude, SYSTEM_PROMPTS
 from scripts.common.config import get_issue_dir, load_config, validate_claude_config
 from scripts.common.git_utils import (
+    git_env,
     clone_repo,
     commit_all,
     configure_git,
@@ -51,7 +52,7 @@ def _ensure_repo_clone(config: dict, org: str, repo: str, branch: str, repo_dir:
         )
 
     refspec = f"+refs/heads/{branch}:refs/remotes/origin/{branch}"
-    fetch = _run(["git", "-C", str(repo_dir), "fetch", "--depth", "100", "origin", refspec], check=False)
+    fetch = _run(["git", "-C", str(repo_dir), "fetch", "--depth", "100", "origin", refspec], check=False, env=git_env())
     if fetch.returncode != 0:
         raise RuntimeError(f"git fetch failed for branch {branch}: {fetch.stderr.strip() or fetch.stdout.strip()}")
 
@@ -130,7 +131,7 @@ You are an AI agent responding to a PR review comment on a skills/documentation 
         raise RuntimeError(f"Claude reported DONE for comment {comment_id} but made no file changes")
 
     refspec = f"+refs/heads/{branch}:refs/remotes/origin/{branch}"
-    fetch_result = _run(["git", "-C", str(repo_dir), "fetch", "--depth", "100", "origin", refspec], check=False)
+    fetch_result = _run(["git", "-C", str(repo_dir), "fetch", "--depth", "100", "origin", refspec], check=False, env=git_env())
     if fetch_result.returncode != 0:
         print(f"WARNING: pre-push fetch failed: {fetch_result.stderr.strip()}", file=sys.stderr)
 

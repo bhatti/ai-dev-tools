@@ -38,9 +38,15 @@ def _run(cmd: list[str], cwd: Path | None = None, check: bool = True, env=None) 
     return result
 
 
-def _git_env(extra: dict | None = None) -> dict:
-    """Return env copy with GIT_TERMINAL_PROMPT disabled (suppresses interactive prompts)."""
+def git_env(extra: dict | None = None) -> dict:
+    """Return env copy for git: no interactive prompts, and no credential helper.
+
+    Tokens travel in the URL; with a helper configured (macOS ``osxkeychain``, ``store``, ``cache``) git would save
+    them after the first successful fetch. An empty ``credential.helper`` resets the helper list for this process only.
+    """
     env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
+    n = int(env.get("GIT_CONFIG_COUNT") or 0)
+    env.update({"GIT_CONFIG_COUNT": str(n + 1), f"GIT_CONFIG_KEY_{n}": "credential.helper", f"GIT_CONFIG_VALUE_{n}": ""})
     if extra:
         env.update(extra)
     return env
@@ -54,7 +60,7 @@ def _run_git(
     cwd: Path | None = None,
 ) -> subprocess.CompletedProcess:
     """Run a git command; raise CalledProcessError with credentials redacted on failure."""
-    run_kwargs: dict = {"capture_output": True, "text": True, "env": env if env is not None else _git_env()}
+    run_kwargs: dict = {"capture_output": True, "text": True, "env": env if env is not None else git_env()}
     if timeout is not None:
         run_kwargs["timeout"] = timeout
     if cwd is not None:
@@ -169,7 +175,7 @@ def clone_repo(
 
     dest = Path(dest)
     key_path = ""
-    env = _git_env()
+    env = git_env()
 
     if http_token:
         git_url = _embed_credentials(url, http_username, http_token)
@@ -305,7 +311,7 @@ def push_branch(
     Retries use exponential backoff: 5s, 15s, 45s.
     Only retries on known transient network/TLS errors; auth failures raise immediately.
     """
-    env = _git_env()
+    env = git_env()
     if http_token and url:
         git_url = _embed_credentials(url, http_username, http_token)
         _run_git(["git", "remote", "set-url", "origin", git_url], cwd=repo_path, env=env)
@@ -517,7 +523,7 @@ def sparse_clone_repo(
 
     clone_url = _embed_credentials(url, http_username, http_token) if http_token else url
     dest.parent.mkdir(parents=True, exist_ok=True)
-    env = _git_env()
+    env = git_env()
 
     _run_git(
         ["git", "clone", "--depth", "1", "--filter=blob:none",

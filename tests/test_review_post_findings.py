@@ -14,10 +14,10 @@ SAMPLE_FINDINGS = {
     "pr_url": "https://github.com/org/repo/pull/42",
     "verdict": "REQUEST_CHANGES",
     "findings": [
-        {"severity": "HIGH", "confidence": "HIGH", "title": "SQL injection risk",
+        {"severity": "P1", "confidence": "HIGH", "title": "SQL injection risk",
          "file": "db.py", "line": 42, "domain": "security",
          "description": "Raw SQL query", "fix": "Use parameterized queries"},
-        {"severity": "MEDIUM", "confidence": "MEDIUM", "title": "Missing timeout",
+        {"severity": "P2", "confidence": "MEDIUM", "title": "Missing timeout",
          "file": "client.py", "line": 10, "domain": "sre",
          "description": "HTTP call without timeout", "fix": "Add timeout=30"},
     ],
@@ -31,13 +31,9 @@ def test_build_slack_text_contains_verdict():
 
 
 def test_build_slack_text_severity_order():
-    """HIGH findings appear before MEDIUM in the text."""
+    """P1 findings appear before P2 in the text."""
     text = _build_slack_text(SAMPLE_FINDINGS)
-    high_pos = text.find("HIGH")
-    medium_pos = text.find("MEDIUM")
-    assert high_pos != -1
-    assert medium_pos != -1
-    assert high_pos < medium_pos
+    assert 0 <= text.find("🔴 *P1*") < text.find("🟡 *P2*")
 
 
 def test_build_slack_text_empty_findings():
@@ -61,9 +57,38 @@ def test_render_report_md_contains_verdict():
 
 def test_render_report_md_severity_order():
     md = render_report_md(SAMPLE_FINDINGS)
-    high_pos = md.find("HIGH")
-    medium_pos = md.find("MEDIUM")
-    assert high_pos < medium_pos
+    assert 0 <= md.find("### 🔴 P1") < md.find("### 🟡 P2")
+
+
+MIXED = {"verdict": "COMMENT", "summary": "s", "findings": [
+    {"severity": "QUESTION", "title": "Q1"},
+    {"severity": "P3", "title": "T3"},
+    {"severity": "P1", "in_pr": False, "title": "ADJ", "file": "other.py", "line": 3},
+    {"severity": "P2", "title": "T2", "evidence": "line 4"},
+    {"severity": "P1", "title": "T1"},
+]}
+
+
+def test_render_report_md_order_and_adjacent_section():
+    md = render_report_md(MIXED)
+    order = [md.index(t) for t in ("### 🔴 P1 — T1", "### 🟡 P2 — T2", "### ⚪ P3 — T3", "### ❓ QUESTION — Q1",
+                                   "## Adjacent issues (not in this PR)", "ADJ")]
+    assert order == sorted(order)
+    assert "**Evidence:** line 4" in md
+
+
+def test_slack_text_order_and_adjacent_section():
+    text = _build_slack_text(MIXED)
+    order = [text.index(t) for t in ("*P1* — T1", "*P2* — T2", "*P3* — T3", "*QUESTION* — Q1", "*Adjacent issues (not in this PR):*", "ADJ")]
+    assert order == sorted(order)
+
+
+def test_unknown_severity_raises():
+    bad = {"verdict": "COMMENT", "findings": [{"severity": "HIGH", "title": "x"}]}
+    with pytest.raises(ValueError, match="P1, P2, P3, QUESTION"):
+        render_report_md(bad)
+    with pytest.raises(ValueError):
+        _build_slack_text(bad)
 
 
 def test_render_report_html_is_html():

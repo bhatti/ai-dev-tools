@@ -347,7 +347,7 @@ The implement workflow (`ai-gh-implement` / `ai-jira-implement`) runs a self-rev
 
 ### PR review metrics
 
-Every PR report shows comments by humans vs bots, tasks, major/critical issues, reviewers (including bots that only commented) and commits (merge commits excluded), as **one** metrics table, for GitHub and Bitbucket/Jira. One definition (`scripts/common/pr_metrics.py`), fetched in a few requests (`scripts/common/pr_signals/`). See [docs/pr-metrics.md](docs/pr-metrics.md). `PR_SIGNALS=off` disables the fetch; `BITBUCKET_API_BASE` sets the Bitbucket REST base.
+Every PR report shows comments by humans vs bots, tasks, major (P1) issues, reviewers (including bots that only commented) and commits (merge commits excluded), as **one** metrics table, for GitHub and Bitbucket/Jira. One definition (`scripts/common/pr_metrics.py`), fetched in a few requests (`scripts/common/pr_signals/`). See [docs/pr-metrics.md](docs/pr-metrics.md). `PR_SIGNALS=off` disables the fetch; `BITBUCKET_API_BASE` sets the Bitbucket REST base.
 
 ### Complexity-tiered model selection
 
@@ -453,7 +453,7 @@ Scripts for scope-aware merge queue orchestration. Called by Formicary YAML jobs
 | Script | Purpose |
 |--------|---------|
 | `scope_router.py` | Compute blast-radius scope from changed file paths and CODEOWNERS. Writes `scope.json` and `pr_signals.json` (review activity); read-only |
-| `gate_check.py` | Gate decision from `risk_score.json` + `reports/findings.json`: needs approval on a critical finding, a high score, or unavailable findings. Writes `gate_result.json` |
+| `gate_check.py` | Gate decision from `risk_score.json` + `reports/findings.json`: needs approval on an in-PR P1 finding, a high score, or unavailable findings. Writes `gate_result.json` |
 | `risk_score.py` | RADAR-style risk tier (LOW/MEDIUM/HIGH) from scope + diff stats + historical defect data. Writes `risk_score.json` |
 | `collect_ready.py` | Collect all PRs labeled `ai-merge-ready`, compute scope and blast radius per PR. Writes `ready_prs.json` |
 | `group_by_scope.py` | Partition ready PRs into independent scope lanes for parallel testing. Writes `lane_groups.json` |
@@ -501,12 +501,13 @@ Run **any** YGS skill against **any** repo with full flag parsing, smart default
 @bot skill ygs-qa https://github.com/org/repo/pull/12 --url https://staging.example.com
 @bot skill ygs-qa https://github.com/org/repo/pull/12 --baseline-url https://prod.example.com --url https://pr-12.example.com
 @bot skill ygs-qa https://github.com/org/repo/pull/12 --baseline-image app:1.4 --image app:pr-12 --dind
+@bot repro https://github.com/org/repo/issues/42 --baseline-url https://prod.example.com
 @bot skill ygs-flaky-test --repo org/repo -- tests/cart.test.js
 @bot skill ygs-flaky-test https://github.com/org/repo/issues/42
 ```
 
 A GitHub PR/issue URL or a Bitbucket PR URL as the first argument names its repository, so `--repo` is not needed (explicit `--repo` wins; a link inside free text never changes the repo). A bare Jira key becomes the identifier; a test path or ticket text goes after `--` or with `--repo`.
-`ygs-qa` and `ygs-flaky-test` are backed by `scripts/qa`, `scripts/flaky` and `scripts/common/pr_context.py`: see [QA and flaky-test skills](docs/qa-and-flaky-skills.md). `ygs-sprint-ready` and `ygs-enrich-ticket` are backed by `scripts/tickets` (GitHub and Jira): see [Ticket readiness](docs/ticket-readiness.md). The sprint report adds story points per lane (pending / in progress / review / done), carry-over and `--capacity N`; the standup (`scripts/standup/points.py`) shows the same lanes and points per sprint and per person, from the shared model in `scripts/common/sprint_load.py`.
+`ygs-guard` is backed by `scripts/guard`, a PreToolUse hook that blocks destructive or out-of-scope agent actions and is installed in task pods unless `YGS_GUARD=0`: see [Guard rail](docs/guard.md). `ygs-qa` and `ygs-flaky-test` are backed by `scripts/qa`, `scripts/flaky` and `scripts/common/pr_context.py`: see [QA and flaky-test skills](docs/qa-and-flaky-skills.md). The review skills (`ygs-code-review`, `ygs-review-pr`, `ygs-review-deep`, `ygs-review-architecture`, `ygs-sre-review`) share one review core and the P1/P2/P3 scale: see [Review skills](docs/review-skills.md). `ygs-sprint-ready` and `ygs-enrich-ticket` are backed by `scripts/tickets` (GitHub and Jira): see [Ticket readiness](docs/ticket-readiness.md). The sprint report adds story points per lane (pending / in progress / review / done), carry-over and `--capacity N`; the standup (`scripts/standup/points.py`) shows the same lanes and points per sprint and per person, from the shared model in `scripts/common/sprint_load.py`.
 `--image` / `--compose` / `--dind` need a Docker daemon; without one the job stops with BLOCKED and says to add `--dind`.
 
 The default image (`plexobject/ai-dev-tools:latest`) is based on `python:3.12-bookworm` with

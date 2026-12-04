@@ -208,13 +208,13 @@ class TestBuildReport:
         (tmp_path / "review_result.json").write_text(json.dumps({
             "verdict": "DONE_WITH_CONCERNS",
             "findings": [
-                {"severity": "critical", "category": "security",
+                {"severity": "P1", "category": "security",
                  "file": "auth/login.py", "line": 45,
                  "summary": "SQL injection via unsanitized input"},
-                {"severity": "high", "category": "correctness",
+                {"severity": "P2", "category": "correctness",
                  "file": "api/handler.py", "line": 123,
                  "summary": "Off-by-one in pagination loop"},
-                {"severity": "medium", "category": "test-coverage",
+                {"severity": "P3", "category": "test-coverage",
                  "file": "billing/charge.py", "line": 0,
                  "summary": "No tests for refund path"},
             ],
@@ -222,35 +222,46 @@ class TestBuildReport:
         md, ctx = _build_report(tmp_path, "", "ReviewFindings")
         assert "## Review Findings" in md
         assert "DONE_WITH_CONCERNS" in md
-        assert "critical" in md
+        assert "P1" in md
         assert "SQL injection" in md
         assert ctx["REVIEW_VERDICT"] == "DONE_WITH_CONCERNS"
         assert ctx["REVIEW_FINDINGS_COUNT"] == "3"
-        assert ctx["REVIEW_CRITICAL"] == "1"
-        assert ctx["REVIEW_HIGH"] == "1"
+        assert ctx["REVIEW_P1"] == "1"
+        assert ctx["REVIEW_P2"] == "1"
+
+    def test_review_findings_adjacent_and_question(self, tmp_path):
+        (tmp_path / "findings.json").write_text(json.dumps({"verdict": "COMMENT", "findings": [
+            {"severity": "P1", "in_pr": False, "title": "Elsewhere bug", "file": "x.py"},
+            {"severity": "QUESTION", "title": "Does it run in mode Y"},
+            {"severity": "P2", "title": "No timeout"},
+        ]}))
+        md, ctx = _build_report(tmp_path, "", "Adj")
+        assert "1 P2, 1 QUESTION" in md and "1 adjacent (not in this PR)" in md and "P1 (adjacent)" in md
+        assert md.index("No timeout") < md.index("Elsewhere bug")
+        assert (ctx["REVIEW_FINDINGS_COUNT"], ctx["REVIEW_P1"], ctx["REVIEW_P2"]) == ("2", "0", "1")
 
     def test_review_findings_with_gate(self, tmp_path):
         (tmp_path / "review_result.json").write_text(json.dumps({
             "verdict": "BLOCKED",
             "findings": [
-                {"severity": "critical", "category": "security",
+                {"severity": "P1", "category": "security",
                  "file": "src/auth.py", "line": 10,
                  "summary": "Hardcoded secret in source"},
             ],
         }))
         (tmp_path / "gate_result.json").write_text(json.dumps({
             "needs_approval": True,
-            "reason": "critical findings",
+            "reason": "P1 findings",
             "risk_score": 55.0,
             "risk_tier": "HIGH",
-            "has_critical_findings": True,
+            "has_p1_findings": True,
             "findings_count": 1,
         }))
         md, ctx = _build_report(tmp_path, "", "ReviewGate")
         assert "## Review Findings" in md
         assert "## Gate Decision" in md
         assert "BLOCKED" in md
-        assert "critical" in md
+        assert "P1" in md
         assert "approval required" in md.lower()
         assert ctx["REVIEW_VERDICT"] == "BLOCKED"
         assert ctx["GATE_APPROVAL"] == "true"
@@ -719,13 +730,13 @@ class TestPrRiskMetricsDashboard:
             "comments_human": 4, "comments_bot": 2, "major_comments_human": 1, "major_comments_bot": 0,
             "reviewers": [], "reviewers_human": 2, "reviewers_bot": 1, "approvers": ["bob"],
             "tasks_human": 3, "tasks_bot": 1, "tasks_unresolved": 2, "commits": 6}}}))
-        (tmp_path / "findings.json").write_text(json.dumps({"findings": [{"severity": "CRITICAL"}, {"severity": "HIGH"}, {"severity": "LOW"}]}))
+        (tmp_path / "findings.json").write_text(json.dumps({"findings": [{"severity": "P1"}, {"severity": "P2"}, {"severity": "P3"}]}))
         md, _ = _build_report(tmp_path, "42", "PR risk")
         assert md.count("| Metric | Value | Benchmark |") == 1
         assert "| Comments (human · bot) | 4 👤 · 2 🤖 |" in md
         assert "| Tasks (human · bot) | 3 👤 · 1 🤖 (2 open) |" in md
         assert "| Commits | 6 |" in md
-        assert "| Major/Critical Issues | 3 (ai 2 · human 1) |" in md
+        assert "| Major/Critical Issues | 2 (ai 1 · human 1) |" in md
         assert "| Reviewers | 1/2 ✅ · 1 🤖 |" in md
 
     def test_failed_signal_fetch_is_not_zero(self, tmp_path):

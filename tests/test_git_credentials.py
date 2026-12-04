@@ -95,3 +95,36 @@ def test_a_hostile_username_cannot_inject_shell_into_the_helper(repo):
     drop_stored_credentials(repo, "https://bitbucket.org/ws/repo.git", "x; touch /tmp/pwned-by-test #")
     out = run_helper(repo, "bitbucket.org", {"PATH": os.environ["PATH"], "BITBUCKET_TOKEN": "t"})
     assert "password=t" in out and "username=x; touch /tmp/pwned-by-test #" in out and not Path("/tmp/pwned-by-test").exists()
+
+
+def test_git_env_disables_every_configured_credential_helper(tmp_path, monkeypatch):
+    """A token in a clone URL must never reach the machine's helper (keychain, store, cache).
+
+    A recording helper stands in for osxkeychain: git runs it on `credential approve`, which is what follows a
+    successful authenticated fetch.
+    """
+    from scripts.common.git_utils import git_env
+
+    log = tmp_path / "helper.log"
+    cfg = tmp_path / "gitconfig"
+    cfg.write_text(f'[credential]\n\thelper = "!f() {{ cat >> {log}; }}; f"\n')
+    approve = ["git", "credential", "approve"]
+    stdin = "protocol=https\nhost=bitbucket.org\nusername=x-token-auth\npassword=secret\n\n"
+
+    plain = {**os.environ, "GIT_CONFIG_GLOBAL": str(cfg), "GIT_CONFIG_NOSYSTEM": "1"}
+    subprocess.run(approve, input=stdin, text=True, env=plain, check=True)
+    assert "secret" in log.read_text(), "control: an ordinary git env does hand the token to the helper"
+
+    log.unlink()
+    subprocess.run(approve, input=stdin, text=True, env={**git_env(), "GIT_CONFIG_GLOBAL": str(cfg), "GIT_CONFIG_NOSYSTEM": "1"}, check=True)
+    assert not log.exists()
+
+
+def test_git_env_keeps_caller_config_entries(monkeypatch):
+    from scripts.common.git_utils import git_env
+
+    monkeypatch.setenv("GIT_CONFIG_COUNT", "1")
+    monkeypatch.setenv("GIT_CONFIG_KEY_0", "http.sslVerify")
+    monkeypatch.setenv("GIT_CONFIG_VALUE_0", "false")
+    env = git_env()
+    assert env["GIT_CONFIG_COUNT"] == "2" and env["GIT_CONFIG_KEY_0"] == "http.sslVerify" and env["GIT_CONFIG_KEY_1"] == "credential.helper"

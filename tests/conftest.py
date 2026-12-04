@@ -4,9 +4,7 @@
 # argparse-based main() and take non-fixture parameters.
 collect_ignore = ["test_pod_functional.py", "test_functional_workflows.py"]
 
-import json
 import os
-import tempfile
 from pathlib import Path
 
 import pytest
@@ -21,6 +19,36 @@ def _isolated_environ():
     yield
     os.environ.clear()
     os.environ.update(saved)
+
+
+@pytest.fixture(autouse=True)
+def _hermetic_home(tmp_path_factory, monkeypatch):
+    """No test may read or write the developer's real ~/.claude (settings, hooks, skills) or clone skills over the network.
+
+    Scripts call ensure_ygs_skills(), which installs skills and writes ~/.claude/settings.json. Tests that exercise it
+    reset the module flag themselves; everything else sees an already-installed state under a throwaway HOME.
+    """
+    home = tmp_path_factory.mktemp("home")
+    monkeypatch.setenv("HOME", str(home))
+    # git's credential helper (osxkeychain) ignores HOME; without this a test that clones with an embedded token
+    # would store it in the developer's keychain.
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    monkeypatch.setenv("GIT_TERMINAL_PROMPT", "0")
+    from scripts.common import claude_runner
+    monkeypatch.setattr(claude_runner, "_YGS_INSTALLED", True)
+
+
+YGS_ROOT = Path(os.environ.get("YGS_SKILLS_DIR") or Path(__file__).resolve().parents[2] / "you-got-skills")
+
+
+@pytest.fixture()
+def installed_skills(tmp_path, monkeypatch):
+    """Make the real skill inliner see the you-got-skills checkout as ~/.claude/skills/you-got-skills."""
+    target = tmp_path / ".claude" / "skills"
+    target.mkdir(parents=True)
+    (target / "you-got-skills").symlink_to(YGS_ROOT)
+    monkeypatch.setattr(Path, "home", staticmethod(lambda: tmp_path))
 
 
 @pytest.fixture

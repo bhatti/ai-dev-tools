@@ -136,6 +136,11 @@ _SCRIPTS_TO_COPY = [
     "scripts/review/run.py",
     "scripts/review/post_findings.py",
     "scripts/review/apply_feedback.py",
+    "scripts/common/severity.py",
+    "scripts/guard/__init__.py",
+    "scripts/guard/pretool.py",
+    "scripts/gh/respond_comments.py",
+    "scripts/jira/respond_comments.py",
     "scripts/common/claude_runner.py",
     "scripts/common/config.py",
     "scripts/common/skills.py",
@@ -1057,7 +1062,7 @@ def test_07_review_skill_loading(base_env: dict[str, str]) -> TestResult:
     """Verify YGS skills install correctly and ygs-review-pr SKILL.md is loadable.
 
     This test does NOT invoke Claude — it only verifies that:
-      1. _ensure_ygs_skills() clones you-got-skills and symlinks skills
+      1. ensure_ygs_skills() clones you-got-skills and symlinks skills
       2. The ygs-review-pr skill is present and has substantial content
       3. _load_skill_md() can find and read it
       4. Key skill candidates (review-pr, ygs-review-pr, ygs-code-review) are checked
@@ -1074,8 +1079,8 @@ def test_07_review_skill_loading(base_env: dict[str, str]) -> TestResult:
             'sys.path.insert(0, "/app")\n'
             'os.environ["CLAUDE_CODE_USE_BEDROCK"] = "1"\n'
             'os.environ["ANTHROPIC_BEDROCK_BASE_URL"] = os.environ.get("ANTHROPIC_BEDROCK_BASE_URL", "http://ai/bedrock")\n'
-            'from scripts.common.claude_runner import _ensure_ygs_skills\n'
-            '_ensure_ygs_skills()\n'
+            'from scripts.common.claude_runner import ensure_ygs_skills\n'
+            'ensure_ygs_skills()\n'
             'from pathlib import Path\n'
             'skills_base = Path.home() / ".claude" / "skills"\n'
             'installed = sorted(p.name for p in skills_base.iterdir() if p.is_dir() and not p.name.startswith("."))\n'
@@ -1419,15 +1424,15 @@ def test_10_audit_skill_invoke(base_env: dict[str, str]) -> TestResult:
         return _fail(result, verify_step,
                      f"report files missing after successful audit: {verify_step.stderr[-300:]}")
 
-    crit = step.context.get("AUDIT_CRITICAL_COUNT", "?")
-    high = step.context.get("AUDIT_HIGH_COUNT", "?")
+    p1 = step.context.get("AUDIT_P1_COUNT", "?")
+    p2 = step.context.get("AUDIT_P2_COUNT", "?")
     md_bytes = verify_step.context.get("AUDIT_MD_BYTES", "?")
     html_bytes = verify_step.context.get("AUDIT_HTML_BYTES", "?")
     reports_ok = verify_step.context.get("REPORTS_VERIFIED", "no")
     slack_posted = post_step.context.get("SLACK_POSTED", "n/a")
     return _pass(result,
                  f"skill={skill} loaded={skill_loaded} repo={audit_repo} "
-                 f"critical={crit} high={high} md={md_bytes}B html={html_bytes}B "
+                 f"p1={p1} p2={p2} md={md_bytes}B html={html_bytes}B "
                  f"reports={reports_ok} slack_posted={slack_posted} elapsed={step.elapsed:.0f}s")
 
 
@@ -4109,11 +4114,11 @@ def _run_pr_risk_pipeline(base_env: dict[str, str], pr_url: str,
         findings = json.dumps({
             "pr_url": pr_url, "verdict": "REQUEST_CHANGES", "summary": "SQL injection in the login handler",
             "findings": [
-                {"severity": "CRITICAL", "confidence": "HIGH", "title": "SQL injection in login handler", "file": "auth/login.py", "line": 45,
+                {"severity": "P1", "confidence": "HIGH", "title": "SQL injection in login handler", "file": "auth/login.py", "line": 45,
                  "domain": "security", "description": "SQL injection via unsanitized user input in login handler", "fix": "parameterize"},
-                {"severity": "HIGH", "confidence": "MEDIUM", "title": "Off-by-one in pagination", "file": "api/handler.py", "line": 123,
+                {"severity": "P2", "confidence": "MEDIUM", "title": "Off-by-one in pagination", "file": "api/handler.py", "line": 123,
                  "domain": "correctness", "description": "Off-by-one in pagination loop skips last result", "fix": "use <="},
-                {"severity": "MEDIUM", "confidence": "MEDIUM", "title": "Missing refund path tests", "file": "billing/charge.py", "line": 1,
+                {"severity": "P3", "confidence": "MEDIUM", "title": "Missing refund path tests", "file": "billing/charge.py", "line": 1,
                  "domain": "quality", "description": "No tests for the charge refund path", "fix": "add tests"},
             ],
         })
@@ -4140,8 +4145,8 @@ def _run_pr_risk_pipeline(base_env: dict[str, str], pr_url: str,
         err = _check_keys(gate_step, ["GATE_LABEL", "GATE_REASON"])
         if err:
             return _fail(result, gate_step, err)
-        if gate_step.context.get("GATE_REASON") != "critical findings":
-            return _fail(result, gate_step, f"gate must see the CRITICAL finding, got reason={gate_step.context.get('GATE_REASON')!r}")
+        if gate_step.context.get("GATE_REASON") != "P1 findings":
+            return _fail(result, gate_step, f"gate must see the P1 finding, got reason={gate_step.context.get('GATE_REASON')!r}")
 
         # report — read-only, no Slack
         report_step = exec_step(pod, "report",
@@ -4198,9 +4203,9 @@ def _run_pr_risk_pipeline(base_env: dict[str, str], pr_url: str,
             f"    for row in ('Comments (human', 'Tasks (human', 'Commits', 'Reviewers', 'Major/Critical Issues'):\n"
             f"        if row not in content:\n"
             f"            issues.append(f'PR Metrics missing row: {{row}}')\n"
-            f"    # Review findings table must contain the critical finding\n"
-            f"    if 'CRITICAL' not in content:\n"
-            f"        issues.append('report.md Review Findings missing critical severity')\n"
+            f"    # Review findings table must contain the P1 finding\n"
+            f"    if 'P1' not in content:\n"
+            f"        issues.append('report.md Review Findings missing P1 severity')\n"
             f"    if 'SQL injection' not in content:\n"
             f"        issues.append('report.md Review Findings missing expected finding summary')\n"
             f"    # Gate decision must mention approval\n"
@@ -4292,7 +4297,7 @@ def test_36_pr_risk_bb(base_env: dict[str, str]) -> TestResult:
 def test_37_gate_check_logic(base_env: dict[str, str]) -> TestResult:
     """Pod test for the gate-check script (scripts.mq.gate_check), read-only.
 
-      1. needs-approval when a CRITICAL finding exists in reports/findings.json
+      1. needs-approval when a P1 finding exists in reports/findings.json
       2. safe-to-merge for low risk with no critical finding
       3. needs-approval when the review left no usable findings
       3. Bash URL parser correctly extracts PR num + org/repo from GitHub URL
@@ -4320,7 +4325,7 @@ def test_37_gate_check_logic(base_env: dict[str, str]) -> TestResult:
             f"ws = {ws!r}\n"
             f"open(f'{{ws}}/risk_score.json','w').write(json.dumps({{'score':25,'tier':'LOW','dimensions':{{}},'requires_human_approval':False}}))\n"
             f"os.makedirs(f'{{ws}}/reports', exist_ok=True)\n"
-            f"open(f'{{ws}}/reports/findings.json','w').write(json.dumps({{'verdict':'REQUEST_CHANGES','findings':[{{'severity':'CRITICAL','title':'SQL injection'}}]}}))\n"
+            f"open(f'{{ws}}/reports/findings.json','w').write(json.dumps({{'verdict':'REQUEST_CHANGES','findings':[{{'severity':'P1','title':'SQL injection'}}]}}))\n"
             f"PYEOF",
             env, timeout=15)
         result.steps.append(inject1)
@@ -4332,7 +4337,7 @@ def test_37_gate_check_logic(base_env: dict[str, str]) -> TestResult:
         result.steps.append(gate1)
         if gate1.returncode != 0 or gate1.context.get("GATE_LABEL") != "needs-approval":
             return _fail(result, gate1,
-                         f"gate-check must label needs-approval for a CRITICAL finding — got rc={gate1.returncode} label={gate1.context.get('GATE_LABEL')!r}")
+                         f"gate-check must label needs-approval for a P1 finding — got rc={gate1.returncode} label={gate1.context.get('GATE_LABEL')!r}")
 
         # --- Test 2: gate-check exits 3 when low risk, no critical ---
         inject2 = exec_step(pod, "inject-low-risk",
@@ -4340,7 +4345,7 @@ def test_37_gate_check_logic(base_env: dict[str, str]) -> TestResult:
             f"import json\n"
             f"ws = {ws!r}\n"
             f"open(f'{{ws}}/risk_score.json','w').write(json.dumps({{'score':10,'tier':'LOW','dimensions':{{}},'requires_human_approval':False}}))\n"
-            f"open(f'{{ws}}/reports/findings.json','w').write(json.dumps({{'verdict':'APPROVE','findings':[{{'severity':'MEDIUM','title':'minor style'}}]}}))\n"
+            f"open(f'{{ws}}/reports/findings.json','w').write(json.dumps({{'verdict':'APPROVE','findings':[{{'severity':'P3','title':'minor style'}}]}}))\n"
             f"PYEOF",
             env, timeout=15)
         result.steps.append(inject2)

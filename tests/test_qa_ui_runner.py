@@ -140,8 +140,19 @@ class TestRunCase:
 
     def test_missing_expected_text_fails_with_screenshot_and_stops(self, tmp_path):
         recs = run(FakePage(), [{"goto": "/"}, {"expect_text": "never shown"}, {"click": "never reached"}], tmp_path)
-        assert outcomes(recs) == ["fail"] and "step failed: TimeoutErr" in recs[0]["message"] and recs[0]["screenshot"]
-        assert "Call log" not in recs[0]["message"]  # only the first line is kept
+        assert outcomes(recs) == ["fail"] and recs[0]["message"].startswith("expectation not met") and recs[0]["screenshot"]
+        assert "never shown" in recs[0]["message"] and "Call log" not in recs[0]["message"]
+
+    def test_a_missed_expectation_is_a_product_failure_not_a_timeout_infrastructure_one(self, tmp_path):
+        """A baseline that simply lacks the feature must be able to FAIL (so the candidate can be FIXED), not look not-ready."""
+        from scripts.qa import verdict
+        recs = run(FakePage(), [{"goto": "/"}, {"expect_text": "never shown"}], tmp_path)
+        assert verdict.failure_kind(recs[0]["message"], "baseline") == "product"
+
+    def test_an_action_timeout_stays_a_step_failure(self, tmp_path):
+        """Only expectations are assertions; a click or fill that times out is a broken step, reported as such."""
+        recs = run(FakePage(fail_on=("click",)), [{"goto": "/"}, {"click": "#missing"}], tmp_path)
+        assert outcomes(recs) == ["fail"] and recs[0]["message"].startswith("step failed: TimeoutErr")
 
     def test_action_failure_is_fail_not_crash(self, tmp_path):
         recs = run(FakePage(fail_on={"click"}), [{"click": "#missing"}], tmp_path)

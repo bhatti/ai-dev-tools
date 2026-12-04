@@ -145,8 +145,8 @@ def _emit_finding_counts(findings_path: Path, fallback_repo: str = "", fallback_
     """Parse audit_findings.json and emit ::add-task-context markers."""
     try:
         data = json.loads(findings_path.read_text(encoding="utf-8"))
-        crit = data.get("critical_count", 0)
-        high = data.get("high_count", 0)
+        p1 = data.get("p1_count", 0)
+        p2 = data.get("p2_count", 0)
         # Use fallback values when Claude omits or blanks these fields
         repo = data.get("repo") or fallback_repo
         branch = data.get("branch") or fallback_branch
@@ -166,8 +166,8 @@ def _emit_finding_counts(findings_path: Path, fallback_repo: str = "", fallback_
         if commits:
             print(f"::add-task-context AUDIT_COMMITS::{commits}", flush=True)
         print(f"::add-task-context AUDIT_FOCUS::{focus}", flush=True)
-        print(f"::add-task-context AUDIT_CRITICAL_COUNT::{crit}", flush=True)
-        print(f"::add-task-context AUDIT_HIGH_COUNT::{high}", flush=True)
+        print(f"::add-task-context AUDIT_P1_COUNT::{p1}", flush=True)
+        print(f"::add-task-context AUDIT_P2_COUNT::{p2}", flush=True)
         if hotspot:
             print(f"::add-task-context AUDIT_HOTSPOT_FILE::{hotspot}", flush=True)
         metrics = data.get("metrics", {})
@@ -337,7 +337,7 @@ Write findings to:
 DO NOT emit any ::add-task-context markers — the orchestrator reads your JSON and emits them.
 
 Output ONLY this JSON on the last line:
-{"status":"DONE","critical_count":<N>,"high_count":<N>,"summary":"<one sentence>"}
+{"status":"DONE","p1_count":<N>,"p2_count":<N>,"summary":"<one sentence>"}
 Or on failure:
 {"status":"ERROR","reason":"<explanation>"}
 """
@@ -366,16 +366,15 @@ Verify every finding by running a Bash command and showing actual output.
 
 {audit_context}
 
-## CRITICAL: Evidence-first — no speculative findings
+## REQUIRED: Evidence-first — no speculative findings
 
 Every finding MUST be verified with a Bash command before being reported.
 Show the command and its output as the evidence. If you cannot verify it, do not report it.
 
 Severity definitions (use these exactly):
-- CRITICAL: exploitable security issue or data loss risk — show specific vulnerable code
-- HIGH: incorrect behavior that affects users, or structural issue affecting >10% of the codebase
-- MEDIUM: maintainability/performance risk that increases future bug probability
-- LOW: style or convention inconsistency — mention briefly, never rank HIGH or above
+- P1: exploitable security issue, data loss risk, or incorrect behavior that affects users — show specific vulnerable code
+- P2: maintainability/performance risk that increases future bug probability, or a structural issue affecting >10% of the codebase
+- P3: style or convention inconsistency — mention briefly, never rank above P3
 
 A shorter, verified finding list is better than a long list of speculative observations.
 Findings repeated across multiple modules are systemic — rate them higher and propose specific fixes.
@@ -385,19 +384,19 @@ Findings repeated across multiple modules are systemic — rate them higher and 
 Write these files using relative paths from the repo root (the `reports/` symlink resolves to the workspace reports directory):
 
 1. `reports/audit_report.md` — Comprehensive markdown audit report:
-   - **Executive summary** (3-4 sentences): lead with the most critical verified risk,
+   - **Executive summary** (3-4 sentences): lead with the most severe verified risk,
      include the actual file/module name, and quantify scope ("affects 12 files in auth/")
-   - **CRITICAL findings** section: file:line evidence, Bash command + output, specific fix recommendation
-   - **HIGH findings** section (same format)
-   - **MEDIUM findings** section
+   - **P1 findings** section: file:line evidence, Bash command + output, specific fix recommendation
+   - **P2 findings** section (same format)
+   - **P3 findings** section
    - **"Checked — No Issues Found"** section for clean dimensions (proves thoroughness)
    - **Metrics Dashboard** table
    - Minimum 1500 chars. If you write less, you did not verify enough findings.
 
 2. `reports/audit_findings.json` — Structured JSON:
    {{"repo":"{repo_label}","branch":"{branch}","commits_analyzed":{n_commits},"focus":"{focus}",
-    "critical_count":N,"high_count":N,
-    "findings":[{{"severity":"CRITICAL|HIGH|MEDIUM|LOW",
+    "p1_count":N,"p2_count":N,
+    "findings":[{{"severity":"P1|P2|P3",
       "dimension":"hotspot|architecture|security|sre|tests|duplicates|knowledge-silo|commit-quality|sloppiness",
       "location":"path/to/file:line or module","evidence":"command → output snippet",
       "recommendation":"specific action targeting this exact file/module"}}],
@@ -413,7 +412,7 @@ your JSON output and emits them automatically. Focus only on writing the two rep
 ---
 
 When complete, output ONLY this JSON on the last line (no text after it):
-{{"status":"DONE","critical_count":<N>,"high_count":<N>,"summary":"<one sentence covering top risk>"}}
+{{"status":"DONE","p1_count":<N>,"p2_count":<N>,"summary":"<one sentence covering top risk>"}}
 Or on failure:
 {{"status":"ERROR","reason":"<explanation>"}}
 """
@@ -494,7 +493,7 @@ def main(repo_url: str | None, branch: str | None, commits: int | None, focus: s
         success, branch = clone_for_audit(resolved_url, branch, repo_path, depth=clone_depth)
         if not success:
             _write_audit_reports(workspace, {"repo": repo_label, "branch": branch, "commits_analyzed": 0,
-                                              "focus": focus, "critical_count": 0, "high_count": 0, "findings": []})
+                                              "focus": focus, "p1_count": 0, "p2_count": 0, "findings": []})
             sys.exit(1)
         # Re-extract repo label from actual remote URL (more reliable than parsing clone URL)
         try:
@@ -513,7 +512,7 @@ def main(repo_url: str | None, branch: str | None, commits: int | None, focus: s
     else:
         print("[audit] no repo URL and no CODEBASE_DIR with .git — cannot audit", file=sys.stderr, flush=True)
         _write_audit_reports(workspace, {"repo": repo_label, "branch": branch, "commits_analyzed": 0,
-                                          "focus": focus, "critical_count": 0, "high_count": 0, "findings": []})
+                                          "focus": focus, "p1_count": 0, "p2_count": 0, "findings": []})
         sys.exit(1)
 
     try:
@@ -676,7 +675,7 @@ def main(repo_url: str | None, branch: str | None, commits: int | None, focus: s
             print(f"ERROR: claude failed: {e}", file=sys.stderr, flush=True)
             _write_audit_reports(workspace, {
                 "repo": repo_label, "branch": branch, "commits_analyzed": n_commits,
-                "focus": focus, "critical_count": 0, "high_count": 0, "findings": [],
+                "focus": focus, "p1_count": 0, "p2_count": 0, "findings": [],
             })
             sys.exit(1)
 
@@ -727,8 +726,8 @@ def main(repo_url: str | None, branch: str | None, commits: int | None, focus: s
             "repo": repo_label, "branch": branch, "commits_analyzed": n_commits,
             "commit_from": oldest_commit, "commit_from_date": oldest_date,
             "commit_to": head_commit, "commit_to_date": head_date,
-            "focus": focus, "critical_count": status_data.get("critical_count", 0),
-            "high_count": status_data.get("high_count", 0), "findings": [],
+            "focus": focus, "p1_count": status_data.get("p1_count", 0),
+            "p2_count": status_data.get("p2_count", 0), "findings": [],
         })
 
         # Patch Claude's JSON with commit-range and identity fields if absent/blank.
@@ -757,10 +756,10 @@ def main(repo_url: str | None, branch: str | None, commits: int | None, focus: s
         if findings_path.exists():
             _emit_finding_counts(findings_path, fallback_repo=repo_label, fallback_branch=branch)
         else:
-            crit = status_data.get("critical_count", 0)
-            high = status_data.get("high_count", 0)
-            print(f"::add-task-context AUDIT_CRITICAL_COUNT::{crit}", flush=True)
-            print(f"::add-task-context AUDIT_HIGH_COUNT::{high}", flush=True)
+            p1 = status_data.get("p1_count", 0)
+            p2 = status_data.get("p2_count", 0)
+            print(f"::add-task-context AUDIT_P1_COUNT::{p1}", flush=True)
+            print(f"::add-task-context AUDIT_P2_COUNT::{p2}", flush=True)
 
         # Append metrics dashboard — union of PR-level metrics (DORA, review coverage,
         # blast radius, CI pass rate, stale, etc.) + Claude-assessed audit metrics
@@ -808,8 +807,8 @@ def main(repo_url: str | None, branch: str | None, commits: int | None, focus: s
 
         status_val = status_data.get("status", "")
         summary = status_data.get("summary", "")
-        print(f"[audit] status={status_val} critical={status_data.get('critical_count', 0)} "
-              f"high={status_data.get('high_count', 0)}", flush=True)
+        print(f"[audit] status={status_val} p1={status_data.get('p1_count', 0)} "
+              f"p2={status_data.get('p2_count', 0)}", flush=True)
         if summary:
             print(f"[audit] summary: {summary}", flush=True)
 
@@ -823,7 +822,7 @@ def main(repo_url: str | None, branch: str | None, commits: int | None, focus: s
         print(f"ERROR: audit failed: {e}", file=sys.stderr, flush=True)
         _write_audit_reports(workspace, {
             "repo": repo_label, "branch": branch, "commits_analyzed": n_commits,
-            "focus": focus, "critical_count": 0, "high_count": 0, "findings": [],
+            "focus": focus, "p1_count": 0, "p2_count": 0, "findings": [],
         })
         sys.exit(1)
 

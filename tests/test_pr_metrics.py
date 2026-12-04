@@ -21,7 +21,7 @@ SIG = {"groups": ["comments", "reviewers", "tasks", "commits"], "truncated": [],
 def pr(**kw):
     base = {"number": 12, "url": "https://x/pull/12", "title": "Add | pipe", "category": "api", "pr_type": "feature",
             "blast_radius": "medium", "risk_score": 22, "risk_tier": "medium", "total_loc": 1200, "file_count": 9,
-            "ci_status": "pass", "age_hours": 72, "signals": SIG, "ai_findings": {"major": 2, "critical": 1, "high": 1}}
+            "ci_status": "pass", "age_hours": 72, "signals": SIG, "ai_findings": {"major": 2, "p1": 2, "p2": 1}}
     base.update(kw)
     return base
 

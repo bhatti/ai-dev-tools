@@ -57,7 +57,7 @@ def _make_signals(tracker="jira", issue_count=2, pr_count=1):
 # _build_prompt
 # ---------------------------------------------------------------------------
 
-def test_build_prompt_includes_signals():
+def test_build_prompt_includes_signals(installed_skills):
     signals = _make_signals()
     signals["team_members"] = ["Alice", "Bob"]
     prompt = _build_prompt(signals)
@@ -67,7 +67,7 @@ def test_build_prompt_includes_signals():
     assert "signals.json" in prompt
 
 
-def test_build_prompt_trims_long_comments():
+def test_build_prompt_trims_long_comments(installed_skills):
     # Prompt no longer embeds signals JSON, so comment trimming is no longer done here.
     # This test just verifies _build_prompt runs without error on signals with long comments.
     signals = _make_signals()
@@ -79,7 +79,7 @@ def test_build_prompt_trims_long_comments():
     assert "ygs-standup" in prompt
 
 
-def test_build_prompt_keeps_max_3_comments():
+def test_build_prompt_keeps_max_3_comments(installed_skills):
     # Prompt no longer embeds signals JSON — just verify _build_prompt runs without error.
     signals = _make_signals()
     signals["issues"][0]["recent_comments"] = [
