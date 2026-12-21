@@ -1013,9 +1013,9 @@ class TestTeamFlagParsing:
         assert r["team_members"] == "alice,bob"
 
     def test_team_names_with_spaces_are_quoted(self):
-        for msg in ('--team "Distributed Management"', "--team \u201cDistributed Management\u201d --dry-run"):
+        for msg in ('--team "Platform Team"', "--team \u201cPlatform Team\u201d --dry-run"):
             r = _parse_slack_flags({"SLACK_MESSAGE": msg})
-            assert (r["team_requested"], r["jira_team"], r["team_members"], r["dry_run"] or True) == (True, "Distributed Management", None, True), msg
+            assert (r["team_requested"], r["jira_team"], r["team_members"], r["dry_run"] or True) == (True, "Platform Team", None, True), msg
         assert _parse_slack_flags({"SLACK_MESSAGE": '--team "Alice Smith,Bob Lee"'})["team_members"] == "Alice Smith,Bob Lee"
 
     def test_look_alike_flags_are_not_team(self):

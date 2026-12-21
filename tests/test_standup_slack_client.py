@@ -826,7 +826,7 @@ def test_pr_blocks_state_the_scope():
 
 
 def _prs(n):
-    return [{"id": str(i), "url": f"https://bitbucket.org/w/r/pull-requests/{i}", "author": "Goatbot",
+    return [{"id": str(i), "url": f"https://bitbucket.org/w/r/pull-requests/{i}", "author": "ci-bot",
              "jira_key": f"K-{i}", "age_days": 1, "reviewers": [], "approved_by": []} for i in range(n)]
 
 

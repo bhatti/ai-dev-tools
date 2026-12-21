@@ -398,7 +398,7 @@ connectivity and posts results to your Slack thread.
 |---------|---------|-------------|
 | `standup` | `@bot standup` / `@bot standup --me` | Daily standup dashboard from Jira or GitHub; `--me` shows only your tickets and PRs (see [dashboards](dashboards.md)) |
 | `risk` / `risks` | `@bot risk` | Sprint risk scan — stale, blocked, capacity |
-| `prs` / `open-prs` / `pr dashboard` | `@bot prs [--me]` | Open PR dashboard — grouped by reviewer, risk, blast radius, CI, age |
+| `prs` / `open-prs` / `pr dashboard` | `@bot prs [--reviewing] [--me]` | Open PR dashboard — grouped by reviewer, risk, blast radius, CI, age |
 | `resync-prs` / `sync-prs` | `@bot resync-prs [<pr-url\|#>...] [--dry-run] [--tracker github\|jira]` | Merge base branch into your open PRs, verify diff, push if clean. Author guard in auto-discover mode; bypassed for explicit URLs/numbers |
 | `review <url>` | `@bot review https://github.com/...` | AI code review → Slack thread, pause for decision |
 | `repro <issue-url> --baseline-url <url>` | `@bot repro https://github.com/org/repo/issues/42 --baseline-url https://prod.example.com` | Reproduce a reported defect on a baseline (`ygs-qa --repro`): REPRODUCED, INCONCLUSIVE or NOT_REPRODUCED; never posts to the tracker |

@@ -149,17 +149,17 @@ class TestCiEmojiDisplay:
 
 class TestApprovedByDisplay:
     def test_actual_names_shown(self):
-        pr = _pr(approval_count=2, approved_by=["Tim", "Shahzad"], ci_status="pass")
+        pr = _pr(approval_count=2, approved_by=["Tim", "Ann"], ci_status="pass")
         blocks = build_pr_blocks("Test", {"prs": [pr]})
         field_texts = [
             f["text"]
             for b in blocks if b["type"] == "section"
             for f in b.get("fields", [])
         ]
-        assert any("@Tim" in t and "@Shahzad" in t for t in field_texts)
+        assert any("@Tim" in t and "@Ann" in t for t in field_texts)
 
     def test_no_synthetic_approved_string(self):
-        pr = _pr(approval_count=2, approved_by=["Tim", "Shahzad"], ci_status="pass")
+        pr = _pr(approval_count=2, approved_by=["Tim", "Ann"], ci_status="pass")
         blocks = build_pr_blocks("Test", {"prs": [pr]})
         field_texts = " ".join(
             f["text"]

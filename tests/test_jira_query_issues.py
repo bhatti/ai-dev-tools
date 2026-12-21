@@ -17,10 +17,10 @@ BASE_CONFIG = {
 
 @patch("scripts.jira.query_issues.resolve_field_id", return_value="customfield_10248")
 def test_build_jql_with_space(mock_resolve):
-    cfg = {**BASE_CONFIG, "JIRA_SPACE": "Distributed Management"}
+    cfg = {**BASE_CONFIG, "JIRA_SPACE": "Platform Team"}
     jql = _build_jql(cfg, "flaky")
     assert 'project = "PROJ"' in jql
-    assert 'customfield_10248 = "Distributed Management"' in jql
+    assert 'customfield_10248 = "Platform Team"' in jql
     assert 'summary ~ "flaky"' in jql
     assert 'status not in' in jql
     assert "Done" in jql

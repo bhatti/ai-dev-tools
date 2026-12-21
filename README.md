@@ -373,7 +373,7 @@ The Slack router is a Bolt Socket Mode app (`scripts/slack/router.py`) that list
 | `@bot help` | List all available commands and instructions for adding new skills | — |
 | `@bot standup [--me]` | Standup dashboard: headline counts, board status, ticket stage tracker, needs-review queue, per-person status, risks. `--me` limits it to your own tickets and PRs ([dashboards](docs/dashboards.md)) | `ai-standup-jira` / `ai-standup-gh` |
 | `@bot risk` / `@bot risks` | Ranked sprint risks: stale work, PR bottlenecks, dependency chains | `ai-adhoc` (ygs-risk-scan) |
-| `@bot prs [--me]` | Open PRs grouped by reviewer status, sorted by age. `--me` limits it to PRs you wrote or were asked to review | `ai-adhoc` |
+| `@bot prs [--reviewing] [--me]` | The active sprint's PRs (bot PRs that name a sprint ticket included), grouped by reviewer status, sorted by age. `--reviewing` adds your recently active (14 days, non-draft) review PRs; `--me` limits it to PRs you wrote or review | `ai-adhoc` |
 | `@bot open-prs` / `@bot open prs` / `@bot pr dashboard` | Full open-PR dashboard: per-PR metrics (Status/Category/Type/Blast/Risk/CI/Age), grouped by risk tier, stale PRs, category/type breakdown, metrics dashboard | `ai-open-prs` |
 | `@bot resync-prs` | Merge base branch into each of your open PRs, verify diff integrity, push if clean. Reports per-PR: synced/conflict/up-to-date, diff lines before→after, CI, reviewer health | `ai-resync-prs` |
 | `@bot resync-prs --dry-run` | Same as resync-prs but never pushes — shows what *would* change | `ai-resync-prs` |

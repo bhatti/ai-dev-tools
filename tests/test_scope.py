@@ -153,3 +153,11 @@ def test_nothing_is_narrowed_without_the_me_flag_even_with_a_slack_user(message)
     with patch("scripts.common.scope.resolve_me", side_effect=AssertionError("must not look the user up")):
         assert scope.apply_queue(config, "jira", queue) is queue
         assert scope.apply(config, signals) is signals
+
+
+@pytest.mark.parametrize("text,flag,expected", [
+    ("prs --reviewing", "--reviewing", True), ("--reviewing", "--reviewing", True), ("prs", "--reviewing", False),
+    ("--reviewing-all", "--reviewing", False), ("x--reviewing", "--reviewing", False), (None, "--reviewing", False), ("", "--me", False),
+])
+def test_has_flag_is_a_whole_token_match(text, flag, expected):
+    assert scope.has_flag(text, flag) is expected

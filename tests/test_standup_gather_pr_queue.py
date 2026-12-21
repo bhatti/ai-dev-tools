@@ -199,7 +199,7 @@ def test_gather_jira_uses_dev_status_api(mock_sprint, mock_prs, tmp_path):
             "name": "PROJ-100: Fix thing",
             "status": "OPEN",
             "url": "https://bitbucket.org/myorg/myrepo/pull-requests/43677",
-            "author": {"name": "Shahzad Bhatti"},
+            "author": {"name": "Ann Lee"},
             "reviewers": [
                 {"name": "Alice", "approved": True},
                 {"name": "Bob", "approved": False},
@@ -494,49 +494,95 @@ def test_main_narrows_the_queue_for_me(tmp_path, monkeypatch):
 
 
 # ---------------------------------------------------------------------------
-# _gather_jira — every open team PR is listed, not only those on sprint tickets
+# _gather_jira — the sprint's PRs, plus the PRs where the requester is a reviewer
 # ---------------------------------------------------------------------------
 
 _JIRA_CFG = {"JIRA_BASE_URL": "https://jira.example.com", "JIRA_PROJECT": "PROJ", "JIRA_EMAIL": "u@example.com",
              "JIRA_API_TOKEN": "t", "BITBUCKET_WORKSPACE": "w", "BITBUCKET_REPO": "r"}
+_ME = {"account_id": "a1", "display_name": "Ann Lee", "login": ""}
 
 
-def _bb(pr_id, title, author="Goatbot", reviewers=(), branch="feature/x", age_hours=48):
+def _bb(pr_id, title, author="ci-bot", reviewers=(), branch="feature/x", age_hours=48):
     return {"id": pr_id, "title": title, "author": author, "reviewers": list(reviewers), "branch": branch,
             "url": f"https://bitbucket.org/w/r/pull-requests/{pr_id}", "age_hours": age_hours}
 
 
-def _write_signals(tmp_path, open_prs):
-    (tmp_path / "signals.json").write_text(json.dumps({"sprint": {"name": "S"}, "issues": [], "open_prs": open_prs}))
+def _gather(tmp_path, pool, config=None, me=None):
+    """Run _gather_jira with a Bitbucket that answers each server-side query from ``pool`` the way Bitbucket would."""
+    sprint = ([{"key": "PROJ-1", "id": "1", "summary": "sprint ticket", "status": "In Review"}], "S")
+    queries: list[str] = []
+
+    def bitbucket(config, target_branch="", query=""):
+        queries.append(query)
+        if "reviewers.account_id" in query:
+            return [p for p in pool if "Ann Lee" in p["reviewers"]]
+        return [p for p in pool if "PROJ-" in p["title"] or "PROJ-" in p["branch"]]    # a substring search: the caller must re-check
+
+    with patch("scripts.standup.gather_pr_queue._get_sprint_issues_with_ids", return_value=sprint), \
+         patch("scripts.standup.gather_pr_queue._get_prs_for_issue", return_value=[]), \
+         patch("scripts.standup.gather_pr_queue.bb_get_open_prs", side_effect=bitbucket), \
+         patch("scripts.common.scope.resolve_me", return_value=me) as resolve:
+        result = _gather_jira({**_JIRA_CFG, **(config or {})}, workspace_dir=tmp_path)
+    return result, resolve, queries
 
 
-@patch("scripts.standup.gather_pr_queue._get_prs_for_issue", return_value=[])
-@patch("scripts.standup.gather_pr_queue._get_sprint_issues_with_ids")
-def test_gather_jira_lists_team_prs_not_linked_to_sprint_tickets(mock_sprint, _prs, tmp_path):
-    mock_sprint.return_value = ([{"key": "PROJ-1", "id": "1", "summary": "sprint ticket", "status": "In Review"}], "S")
-    _write_signals(tmp_path, [_bb("10", "PROJ-1: fix"), _bb("11", "PROJ-77: other epic work"), _bb("12", "chore: no ticket")])
-    result = _gather_jira(_JIRA_CFG, workspace_dir=tmp_path)
-    by_id = {p["id"]: p for p in result["prs"]}
-    assert set(by_id) == {"10", "11", "12"} and result["pr_count"] == 3
-    assert by_id["10"]["jira_key"] == "PROJ-1" and by_id["10"]["jira_summary"] == "sprint ticket"
-    assert by_id["11"]["jira_key"] == "PROJ-77" and by_id["11"]["jira_summary"] == ""
-    assert by_id["12"]["jira_key"] == ""
-    assert by_id["10"]["author"] == "Goatbot" and by_id["10"]["age_days"] == 2.0
-
-
-@patch("scripts.standup.gather_pr_queue._get_prs_for_issue")
-@patch("scripts.standup.gather_pr_queue._get_sprint_issues_with_ids")
-def test_gather_jira_does_not_list_a_pr_twice(mock_sprint, mock_prs, tmp_path):
-    mock_sprint.return_value = ([{"key": "PROJ-1", "id": "1", "summary": "s", "status": "In Review"}], "S")
-    mock_prs.return_value = [{"id": "10", "name": "PROJ-1: fix", "status": "OPEN", "url": "u", "author": {"name": "A"}, "reviewers": []}]
-    _write_signals(tmp_path, [_bb("10", "PROJ-1: fix")])
-    assert [p["id"] for p in _gather_jira(_JIRA_CFG, workspace_dir=tmp_path)["prs"]] == ["10"]
-
-
-@patch("scripts.standup.gather_pr_queue.bb_get_open_prs")
-@patch("scripts.standup.gather_pr_queue._get_prs_for_issue", return_value=[])
-@patch("scripts.standup.gather_pr_queue._get_sprint_issues_with_ids", return_value=([], "S"))
-def test_gather_jira_lists_open_prs_even_without_sprint_issues(_sprint, _prs, mock_bb, tmp_path):
-    mock_bb.return_value = [_bb("10", "PROJ-5: x")]
-    result = _gather_jira(_JIRA_CFG, workspace_dir=tmp_path)
+@pytest.mark.parametrize("message", ["", "prs", "--me", "--reviewing-all", "x--reviewing"])
+def test_gather_jira_is_sprint_only_unless_asked_for_review_prs(tmp_path, message):
+    """Review PRs are opt-in: a bot lists the whole team as reviewers, so by default only the sprint's PRs are listed."""
+    pool = [_bb("10", "PROJ-1: fix"), _bb("20", "PROJ-500: elsewhere", reviewers=["Ann Lee"])]
+    result, resolve, queries = _gather(tmp_path, pool, config={"SLACK_USER_TAG": "ann@example.com", "SLACK_MESSAGE": message}, me=_ME)
     assert [p["id"] for p in result["prs"]] == ["10"]
+    resolve.assert_not_called()
+    assert not any("reviewers.account_id" in q for q in queries)
+
+
+def test_gather_jira_lists_prs_that_name_a_sprint_ticket_whoever_wrote_them(tmp_path):
+    """A bot's PR for a sprint ticket has no dev-status link and its author is not on the sprint: match it by ticket key."""
+    pool = [_bb("10", "PROJ-1: bot fix"), _bb("11", "PROJ-999: other sprint"), _bb("12", "chore", branch="bugfix/PROJ-1-thing"),
+            _bb("13", "PROJ-10: another ticket")]
+    result, _, queries = _gather(tmp_path, pool)
+    assert sorted(p["id"] for p in result["prs"]) == ["10", "12"] and result["pr_count"] == 2
+    assert {p["jira_key"] for p in result["prs"]} == {"PROJ-1"} and result["prs"][0]["jira_summary"] == "sprint ticket"
+    assert result["prs"][0]["author"] == "ci-bot" and result["prs"][0]["age_days"] == 2.0
+    assert len(queries) == 1 and 'title ~ "PROJ-1"' in queries[0] and 'source.branch.name ~ "PROJ-1"' in queries[0]   # asked the server, not a 250-PR listing
+
+
+def test_gather_jira_adds_prs_where_the_requester_is_a_reviewer(tmp_path):
+    pool = [_bb("10", "PROJ-1: fix"), _bb("20", "PROJ-500: elsewhere", reviewers=["Ann Lee", "Bob"]), _bb("21", "PROJ-501: elsewhere", reviewers=["Bob"]),
+            _bb("22", "PROJ-502: mine to write", author="Ann Lee")]
+    result, resolve, queries = _gather(tmp_path, pool, config={"SLACK_USER_TAG": "ann@example.com", "SLACK_MESSAGE": "--reviewing"}, me=_ME)
+    assert sorted(p["id"] for p in result["prs"]) == ["10", "20"]       # authored PRs outside the sprint are not added
+    review_query = next(q for q in queries if "reviewers.account_id" in q)
+    assert review_query.startswith('reviewers.account_id="a1"')          # server-side, by the requester's Atlassian account id
+    assert "draft = false" in review_query and "updated_on >" in review_query   # not every PR a bot added the whole team to
+    resolve.assert_called_once_with({**_JIRA_CFG, "SLACK_USER_TAG": "ann@example.com", "SLACK_MESSAGE": "--reviewing"}, "jira")
+
+
+def test_gather_jira_reviewing_without_a_slack_user_adds_nothing_and_does_not_look_anyone_up(tmp_path):
+    """A cron run has no requester: the credentials' own account must not turn into 'the' reviewer."""
+    pool = [_bb("10", "PROJ-1: fix"), _bb("20", "PROJ-500: elsewhere", reviewers=["Ann Lee"])]
+    result, resolve, queries = _gather(tmp_path, pool, config={"SLACK_MESSAGE": "--reviewing"})
+    assert [p["id"] for p in result["prs"]] == ["10"]
+    resolve.assert_not_called()
+    assert not any("reviewers.account_id" in q for q in queries)
+
+
+def test_gather_jira_unresolvable_requester_adds_nothing(tmp_path):
+    pool = [_bb("10", "PROJ-1: fix"), _bb("20", "PROJ-500: elsewhere", reviewers=["Ann Lee"])]
+    result, _, _ = _gather(tmp_path, pool, config={"SLACK_USER_TAG": "ann@example.com", "SLACK_MESSAGE": "--reviewing"}, me=None)
+    assert [p["id"] for p in result["prs"]] == ["10"]
+
+
+def test_gather_jira_does_not_list_a_pr_twice(tmp_path):
+    sprint = ([{"key": "PROJ-1", "id": "1", "summary": "s", "status": "In Review"}], "S")
+    dev = [{"id": "10", "name": "PROJ-1: fix", "status": "OPEN", "url": "u", "author": {"name": "A"}, "reviewers": []}]
+    with patch("scripts.standup.gather_pr_queue._get_sprint_issues_with_ids", return_value=sprint), \
+         patch("scripts.standup.gather_pr_queue._get_prs_for_issue", return_value=dev), \
+         patch("scripts.standup.gather_pr_queue.bb_get_open_prs", return_value=[_bb("10", "PROJ-1: fix")]):
+        assert [p["id"] for p in _gather_jira(_JIRA_CFG, workspace_dir=tmp_path)["prs"]] == ["10"]
+
+
+def test_review_query_is_recent_non_draft_prs_of_the_requester():
+    from datetime import date
+    from scripts.standup.gather_pr_queue import review_query
+    assert review_query("712020:abc", date(2026, 12, 21)) == 'reviewers.account_id="712020:abc" AND draft = false AND updated_on > 2026-12-07'

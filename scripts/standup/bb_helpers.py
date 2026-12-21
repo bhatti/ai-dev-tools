@@ -14,7 +14,7 @@ import requests
 from scripts.common.bitbucket_api import auth, api_base
 
 
-def get_open_prs(config: dict, target_branch: str = "") -> list[dict]:
+def get_open_prs(config: dict, target_branch: str = "", query: str = "") -> list[dict]:
     """Return open PRs relevant to the team — authored by or reviewing for team members.
 
     When STANDUP_TEAM_MEMBERS is set, only returns PRs where:
@@ -24,6 +24,9 @@ def get_open_prs(config: dict, target_branch: str = "") -> list[dict]:
 
     Optional target_branch: when non-empty, post-filters PRs to only those targeting
     that branch (BB REST API does not support server-side destination branch filtering).
+
+    Optional query: a Bitbucket ``q`` filter evaluated on the server (e.g. ``reviewers.account_id="..."``, ``title ~ "KEY-1"``),
+    needed because a busy repo has far more open PRs than the 5-page listing returns.
     """
     ws = config.get("BITBUCKET_WORKSPACE", "")
     repo = config.get("BITBUCKET_REPO", "")
@@ -41,8 +44,9 @@ def get_open_prs(config: dict, target_branch: str = "") -> list[dict]:
     # Server-side filter by destination branch when set — avoids fetching all pages
     # just to post-filter. BB REST supports: q=destination.branch.name="branch"
     base_params: dict = {"state": "OPEN", "pagelen": 50}
-    if target_branch:
-        base_params["q"] = f'destination.branch.name="{target_branch}"'
+    clauses = [f"({query})" if query and target_branch else query, f'destination.branch.name="{target_branch}"' if target_branch else ""]
+    if any(clauses):
+        base_params["q"] = " AND ".join(c for c in clauses if c)
     prs: list[dict] = []
     params: dict | None = base_params
     for _ in range(5):          # max 5 pages = 250 PRs

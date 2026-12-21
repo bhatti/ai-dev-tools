@@ -15,9 +15,14 @@ from scripts.common import jira_api
 from scripts.common.shell import run_cmd
 
 
+def has_flag(text: str | None, flag: str) -> bool:
+    """True when ``flag`` (e.g. ``--me``) is a whole whitespace-delimited token of the Slack text."""
+    return bool(text) and re.search(rf"(?<!\S){re.escape(flag)}(?!\S)", text) is not None
+
+
 def wants_me(text: str | None) -> bool:
     """True when ``--me`` is a whole token of the Slack text."""
-    return bool(text) and re.search(r"(?<!\S)--me(?!\S)", text) is not None
+    return has_flag(text, "--me")
 
 
 def _github_login() -> str:
@@ -42,6 +47,20 @@ def resolve_me(config: dict, tracker: str) -> dict | None:
     return {"account_id": user["account_id"], "display_name": user["display_name"], "login": ""} if user else None
 
 
+def slack_requester(config: dict, tracker: str) -> dict | None:
+    """The person who asked in Slack, or None for a run with no Slack user (cron, API): the credentials' own account is not 'the requester'."""
+    return resolve_me(config, tracker) if (config.get("SLACK_USER_TAG") or "").strip() else None
+
+
+def _names(me: dict) -> set[str]:
+    return {n for n in (me["login"], me["display_name"]) if n}
+
+
+def reviews(pr: dict, me: dict) -> bool:
+    """True when ``me`` is listed as a reviewer of the PR."""
+    return bool(_names(me) & set(pr.get("reviewers") or []))
+
+
 def _mine_issue(issue: dict, me: dict) -> bool:
     if me["account_id"] and issue.get("assignee_account_id") == me["account_id"]:
         return True
@@ -50,8 +69,7 @@ def _mine_issue(issue: dict, me: dict) -> bool:
 
 
 def _mine_pr(pr: dict, me: dict) -> bool:
-    names = {n for n in (me["login"], me["display_name"]) if n}
-    return pr.get("author") in names or bool(names & set(pr.get("reviewers") or []))
+    return pr.get("author") in _names(me) or reviews(pr, me)
 
 
 def _name(me: dict) -> str:
@@ -66,8 +84,7 @@ def narrow(signals: dict, me: dict) -> dict:
             out[key] = [i for i in signals[key] if _mine_issue(i, me)]
     out["open_prs"] = [p for p in signals.get("open_prs", []) if _mine_pr(p, me)]
     if signals.get("insights"):
-        names = {n for n in (me["login"], me["display_name"]) if n}
-        out["insights"] = {**signals["insights"], "events": [e for e in signals["insights"].get("events", []) if e.get("who") in names]}
+        out["insights"] = {**signals["insights"], "events": [e for e in signals["insights"].get("events", []) if e.get("who") in _names(me)]}
     out["team_members"] = [_name(me)]
     out["scope"] = {"me": _name(me)}
     return out

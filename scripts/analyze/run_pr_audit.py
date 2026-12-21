@@ -359,7 +359,7 @@ def _parse_slack_flags(config: dict) -> dict:
     # team:alice,bob is the legacy spelling. The value must be a whole token that does not start with "-".
     team_requested = bool(re.search(r"(?:^|\s)--team(?=\s|$)|(?:^|\s)team:", msg, re.IGNORECASE))
     jira_team: str | None = None
-    # A team whose name has spaces is quoted: --team "Distributed Management".
+    # A team whose name has spaces is quoted: --team "Platform Team".
     m = re.search(r"""(?:(?:^|\s)--team\s+|(?:^|\s)team:\s*)(?:["\u201c]([^"\u201d]+)["\u201d]|(?!-)([\w,@\-\.]+)(?=\s|$))""", msg, re.IGNORECASE)
     if m:
         val = (m.group(1) or m.group(2)).strip()

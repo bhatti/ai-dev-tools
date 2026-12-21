@@ -5,10 +5,13 @@ Approach (Jira/Bitbucket):
   2. For each issue, query the Jira dev-status API to get linked Bitbucket PRs
      (GET /rest/dev-status/latest/issue/detail?issueId={id}&applicationType=bitbucket&dataType=pullrequest)
   3. Filter to OPEN PRs only, deduplicate across issues
-  4. Write /workspace/pr_queue.json
+  4. Add the open PRs whose title or branch names a sprint ticket (bot PRs have no dev-status link)
+  5. Only with --reviewing in the Slack text: add the open non-draft PRs the requester is a listed reviewer of
+     and that saw activity in the last REVIEW_RECENT_DAYS days (a bot lists the whole team as reviewers)
+  6. Write /workspace/pr_queue.json (with --me: only the PRs the requester wrote or reviews)
 
-  Using the Jira dev-status API avoids scanning 700+ open Bitbucket PRs — it
-  directly returns the PRs that developers linked to each Jira issue via commits
+  Steps 4-5 are Bitbucket server-side queries (q=): a busy repo has far more open PRs than the 250 its plain
+  listing returns. The Jira dev-status API returns the PRs that developers linked to each Jira issue via commits
   or branch names, with reviewer/approval state included.
 
 Approach (GitHub):
@@ -25,7 +28,7 @@ from __future__ import annotations
 import json
 import re
 import sys
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 import requests
@@ -274,30 +277,51 @@ def _gather_jira(config: dict, workspace_dir: Path | None = None) -> dict:
 
     print(f"[gather_pr_queue] {len(output_prs)} open PRs via dev-status API", flush=True)
 
-    # Every open team PR is part of the queue (the same list standup shows), not only the PRs on sprint tickets:
-    # bot PRs and PRs for tickets outside the active sprint have no dev-status link.
+    # The queue is the sprint's PRs: those dev-status links, plus any other open PR that names a sprint ticket (bot PRs have
+    # no dev-status link) — and, only when the Slack text has --reviewing, the PRs where the requester is a reviewer. Bitbucket filters on the
+    # server: a busy repo has far more open PRs than the 250 the plain listing returns.
     issue_by_key: dict[str, dict] = {i["key"]: i for i in sprint_issues}
+    me = scope.slack_requester(config, "jira") if scope.has_flag(config.get("SLACK_MESSAGE"), "--reviewing") else None
+    found = _prs_naming_tickets(config, list(issue_by_key))
+    if me and me["account_id"]:
+        found += bb_get_open_prs(config, query=review_query(me["account_id"], date.today()))
     added = 0
-    for pr in _team_open_prs(config, workspace_dir):
+    for pr in found:
         pr_id = str(pr.get("id", ""))
         if pr_id in seen_pr_ids:
             continue
         seen_pr_ids.add(pr_id)
         output_prs.append(_entry_from_open_pr(pr, issue_by_key, config))
         added += 1
-    print(f"[gather_pr_queue] +{added} open team PRs from Bitbucket; {len(output_prs)} total", flush=True)
+    print(f"[gather_pr_queue] +{added} open PRs (naming a sprint ticket{', or you review' if me else ''}); {len(output_prs)} total", flush=True)
     return {"sprint": sprint_name, "pr_count": len(output_prs), "prs": output_prs}
 
 
-def _team_open_prs(config: dict, workspace_dir: Path | None) -> list[dict]:
-    """The open PRs standup reports (team-filtered, from signals.json), else a fresh Bitbucket listing."""
-    signals_path = (workspace_dir or Path(config.get("WORKSPACE_DIR", "/workspace"))) / "signals.json"
-    if signals_path.exists():
-        try:
-            return json.loads(signals_path.read_text()).get("open_prs", [])
-        except Exception as e:
-            print(f"[gather_pr_queue] warn: could not read signals.json: {e}", flush=True)
-    return bb_get_open_prs(config)
+REVIEW_RECENT_DAYS = 14   # a bot adds the whole team as reviewers: only PRs with recent activity are a review queue
+
+
+def review_query(account_id: str, today: date) -> str:
+    """Bitbucket ``q`` for the open, non-draft PRs where ``account_id`` is a listed reviewer and that saw activity recently."""
+    since = (today - timedelta(days=REVIEW_RECENT_DAYS)).isoformat()
+    return f'reviewers.account_id="{account_id}" AND draft = false AND updated_on > {since}'
+
+
+TICKETS_PER_QUERY = 15   # keeps the q parameter well inside URL limits
+
+
+def _prs_naming_tickets(config: dict, keys: list[str]) -> list[dict]:
+    """Open Bitbucket PRs whose title or branch names one of ``keys`` (the server does a substring match, so re-check whole tokens)."""
+    found: list[dict] = []
+    for i in range(0, len(keys), TICKETS_PER_QUERY):
+        chunk = keys[i:i + TICKETS_PER_QUERY]
+        query = " OR ".join(f'title ~ "{k}" OR source.branch.name ~ "{k}"' for k in chunk)
+        found += [pr for pr in bb_get_open_prs(config, query=query) if _names_ticket(pr, keys)]
+    return found
+
+
+def _names_ticket(pr: dict, keys) -> bool:
+    found = _JIRA_KEY_RE.findall(pr.get("branch", "")) + _JIRA_KEY_RE.findall(pr.get("title", ""))
+    return any(k in keys for k in found)
 
 
 def _entry_from_open_pr(pr: dict, issue_by_key: dict[str, dict], config: dict) -> dict:
