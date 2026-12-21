@@ -2,6 +2,8 @@
 
 from unittest.mock import patch
 
+import pytest
+
 from scripts.common import scope
 
 ME = {"account_id": "a1", "display_name": "Ann Lee", "login": ""}
@@ -141,3 +143,13 @@ class TestQueue:
         with patch("scripts.common.scope.resolve_me", return_value=None):
             out = scope.apply_queue({"SLACK_MESSAGE": "--me"}, "jira", self.result())
         assert out["pr_count"] == 3 and "whole team" in scope.describe(out)
+
+
+@pytest.mark.parametrize("message", ["", "prs", "standup --merge", "--meeting", None, "show --me-too"])
+def test_nothing_is_narrowed_without_the_me_flag_even_with_a_slack_user(message):
+    """--me is never the default: a known Slack user alone must not narrow a report (and must not trigger a lookup)."""
+    config = {"SLACK_USER_TAG": "someone@example.com", "SLACK_MESSAGE": message}
+    queue, signals = {"prs": [{"author": "A"}], "pr_count": 1}, {"tracker": "jira", "issues": [1], "open_prs": [1]}
+    with patch("scripts.common.scope.resolve_me", side_effect=AssertionError("must not look the user up")):
+        assert scope.apply_queue(config, "jira", queue) is queue
+        assert scope.apply(config, signals) is signals

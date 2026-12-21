@@ -491,3 +491,52 @@ def test_main_narrows_the_queue_for_me(tmp_path, monkeypatch):
     g.main()
     out = json.loads((tmp_path / "pr_queue.json").read_text())
     assert out["pr_count"] == 1 and out["scope"] == {"me": "Ann Lee"}
+
+
+# ---------------------------------------------------------------------------
+# _gather_jira — every open team PR is listed, not only those on sprint tickets
+# ---------------------------------------------------------------------------
+
+_JIRA_CFG = {"JIRA_BASE_URL": "https://jira.example.com", "JIRA_PROJECT": "PROJ", "JIRA_EMAIL": "u@example.com",
+             "JIRA_API_TOKEN": "t", "BITBUCKET_WORKSPACE": "w", "BITBUCKET_REPO": "r"}
+
+
+def _bb(pr_id, title, author="Goatbot", reviewers=(), branch="feature/x", age_hours=48):
+    return {"id": pr_id, "title": title, "author": author, "reviewers": list(reviewers), "branch": branch,
+            "url": f"https://bitbucket.org/w/r/pull-requests/{pr_id}", "age_hours": age_hours}
+
+
+def _write_signals(tmp_path, open_prs):
+    (tmp_path / "signals.json").write_text(json.dumps({"sprint": {"name": "S"}, "issues": [], "open_prs": open_prs}))
+
+
+@patch("scripts.standup.gather_pr_queue._get_prs_for_issue", return_value=[])
+@patch("scripts.standup.gather_pr_queue._get_sprint_issues_with_ids")
+def test_gather_jira_lists_team_prs_not_linked_to_sprint_tickets(mock_sprint, _prs, tmp_path):
+    mock_sprint.return_value = ([{"key": "PROJ-1", "id": "1", "summary": "sprint ticket", "status": "In Review"}], "S")
+    _write_signals(tmp_path, [_bb("10", "PROJ-1: fix"), _bb("11", "PROJ-77: other epic work"), _bb("12", "chore: no ticket")])
+    result = _gather_jira(_JIRA_CFG, workspace_dir=tmp_path)
+    by_id = {p["id"]: p for p in result["prs"]}
+    assert set(by_id) == {"10", "11", "12"} and result["pr_count"] == 3
+    assert by_id["10"]["jira_key"] == "PROJ-1" and by_id["10"]["jira_summary"] == "sprint ticket"
+    assert by_id["11"]["jira_key"] == "PROJ-77" and by_id["11"]["jira_summary"] == ""
+    assert by_id["12"]["jira_key"] == ""
+    assert by_id["10"]["author"] == "Goatbot" and by_id["10"]["age_days"] == 2.0
+
+
+@patch("scripts.standup.gather_pr_queue._get_prs_for_issue")
+@patch("scripts.standup.gather_pr_queue._get_sprint_issues_with_ids")
+def test_gather_jira_does_not_list_a_pr_twice(mock_sprint, mock_prs, tmp_path):
+    mock_sprint.return_value = ([{"key": "PROJ-1", "id": "1", "summary": "s", "status": "In Review"}], "S")
+    mock_prs.return_value = [{"id": "10", "name": "PROJ-1: fix", "status": "OPEN", "url": "u", "author": {"name": "A"}, "reviewers": []}]
+    _write_signals(tmp_path, [_bb("10", "PROJ-1: fix")])
+    assert [p["id"] for p in _gather_jira(_JIRA_CFG, workspace_dir=tmp_path)["prs"]] == ["10"]
+
+
+@patch("scripts.standup.gather_pr_queue.bb_get_open_prs")
+@patch("scripts.standup.gather_pr_queue._get_prs_for_issue", return_value=[])
+@patch("scripts.standup.gather_pr_queue._get_sprint_issues_with_ids", return_value=([], "S"))
+def test_gather_jira_lists_open_prs_even_without_sprint_issues(_sprint, _prs, mock_bb, tmp_path):
+    mock_bb.return_value = [_bb("10", "PROJ-5: x")]
+    result = _gather_jira(_JIRA_CFG, workspace_dir=tmp_path)
+    assert [p["id"] for p in result["prs"]] == ["10"]

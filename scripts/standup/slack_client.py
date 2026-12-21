@@ -298,6 +298,9 @@ def pr_group(pr: dict) -> str:
     return "IN REVIEW"
 
 
+SLACK_MAX_BLOCKS = 50   # chat.postMessage rejects a message with more blocks (invalid_blocks)
+
+
 def build_pr_blocks(title: str, pr_data: dict) -> list:
     """Build Block Kit blocks from a pr_queue.json dict.
 
@@ -322,15 +325,19 @@ def build_pr_blocks(title: str, pr_data: dict) -> list:
     for pr in prs:
         grouped[pr_group(pr)].append(pr)
 
+    reserved = 2   # the closing divider and the "Showing N of M" note
+    shown = 0
     for group_name in PR_GROUP_ORDER:
         group_prs = grouped[group_name]
-        if not group_prs:
+        if not group_prs or len(blocks) + 2 + reserved > SLACK_MAX_BLOCKS:
             continue
         blocks.append({
             "type": "header",
             "text": {"type": "plain_text", "text": group_name, "emoji": True},
         })
         for pr in group_prs:
+            if len(blocks) + 1 + reserved > SLACK_MAX_BLOCKS:
+                break
             jira_key = pr.get("jira_key", "")
             jira_url = pr.get("jira_url", "")
             pr_url = pr.get("url", "")
@@ -392,7 +399,10 @@ def build_pr_blocks(title: str, pr_data: dict) -> list:
                 "text": {"type": "mrkdwn", "text": line},
                 "fields": fields,
             })
+            shown += 1
     blocks.append({"type": "divider"})
+    if shown < len(prs):
+        blocks.append({"type": "context", "elements": [{"type": "mrkdwn", "text": f"Showing {shown} of {len(prs)} PRs (in group order); the report has all of them."}]})
     return blocks
 
 

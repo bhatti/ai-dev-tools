@@ -235,9 +235,6 @@ def _gather_jira(config: dict, workspace_dir: Path | None = None) -> dict:
     sprint_issues, sprint_name = _get_sprint_issues_with_ids(config, workspace_dir)
     print(f"[gather_pr_queue] sprint: {sprint_name!r}, {len(sprint_issues)} issues", flush=True)
 
-    if not sprint_issues:
-        return {"sprint": sprint_name, "pr_count": 0, "prs": []}
-
     # Separate "In Review" issues from everything else — they are the primary signal.
     in_review_issues = [
         i for i in sprint_issues
@@ -275,74 +272,58 @@ def _gather_jira(config: dict, workspace_dir: Path | None = None) -> dict:
             seen_pr_ids.add(pr_id)
             output_prs.append(_build_pr_entry_from_devstatus(pr, issue, config))
 
-    if output_prs:
-        print(f"[gather_pr_queue] {len(output_prs)} open PRs via dev-status API", flush=True)
-        return {"sprint": sprint_name, "pr_count": len(output_prs), "prs": output_prs}
+    print(f"[gather_pr_queue] {len(output_prs)} open PRs via dev-status API", flush=True)
 
-    # --- Phase 2: dev-status returned nothing — fall back to BB REST API ---
-    print(
-        "[gather_pr_queue] dev-status returned 0 PRs — falling back to Bitbucket REST API",
-        flush=True,
-    )
-    bb_prs = bb_get_open_prs(config)
-    if not bb_prs:
-        print("[gather_pr_queue] BB REST API also returned 0 PRs", flush=True)
-        return {"sprint": sprint_name, "pr_count": 0, "prs": []}
-
-    print(f"[gather_pr_queue] {len(bb_prs)} open BB PRs; matching to sprint issues ...", flush=True)
-
-    # Build a lookup: jira_key → issue dict for fast matching.
+    # Every open team PR is part of the queue (the same list standup shows), not only the PRs on sprint tickets:
+    # bot PRs and PRs for tickets outside the active sprint have no dev-status link.
     issue_by_key: dict[str, dict] = {i["key"]: i for i in sprint_issues}
-
-    jira_base_url = _jira_base(config).rstrip("/")
-
-    for pr in bb_prs:
-        branch = pr.get("branch", "")
-        title = pr.get("title", "")
-        # Extract all Jira keys from branch name and title.
-        keys_found = _JIRA_KEY_RE.findall(branch) + _JIRA_KEY_RE.findall(title)
-        matched_issue = next(
-            (issue_by_key[k] for k in keys_found if k in issue_by_key), None
-        )
-
-        # Only include PRs associated with a sprint Jira issue
-        # (optionally: prefer "In Review", but include all matches).
-        if not matched_issue:
-            continue
-
+    added = 0
+    for pr in _team_open_prs(config, workspace_dir):
         pr_id = str(pr.get("id", ""))
         if pr_id in seen_pr_ids:
             continue
         seen_pr_ids.add(pr_id)
-
-        issue_key = matched_issue["key"]
-        jira_url_link = f"{jira_base_url}/browse/{issue_key}" if jira_base_url and issue_key else ""
-        age_days = round(pr.get("age_hours", 0) / 24, 1)
-
-        output_prs.append({
-            "id": pr_id,
-            "title": title,
-            "author": pr.get("author", "unknown"),
-            "url": pr.get("url", ""),
-            "jira_url": jira_url_link,
-            "age_days": age_days,
-            "jira_key": issue_key,
-            "jira_summary": matched_issue.get("summary", ""),
-            "jira_status": matched_issue.get("status", ""),
-            "priority": matched_issue.get("priority", ""),
-            "labels": matched_issue.get("labels") or [],
-            "reviewers": pr.get("reviewers", []),
-            "approved_by": [],
-            "changes_requested_by": [],
-            "approval_count": 0,
-            "ci_status": "unknown",
-        })
-
-    print(
-        f"[gather_pr_queue] {len(output_prs)} sprint-linked PRs via BB REST fallback",
-        flush=True,
-    )
+        output_prs.append(_entry_from_open_pr(pr, issue_by_key, config))
+        added += 1
+    print(f"[gather_pr_queue] +{added} open team PRs from Bitbucket; {len(output_prs)} total", flush=True)
     return {"sprint": sprint_name, "pr_count": len(output_prs), "prs": output_prs}
+
+
+def _team_open_prs(config: dict, workspace_dir: Path | None) -> list[dict]:
+    """The open PRs standup reports (team-filtered, from signals.json), else a fresh Bitbucket listing."""
+    signals_path = (workspace_dir or Path(config.get("WORKSPACE_DIR", "/workspace"))) / "signals.json"
+    if signals_path.exists():
+        try:
+            return json.loads(signals_path.read_text()).get("open_prs", [])
+        except Exception as e:
+            print(f"[gather_pr_queue] warn: could not read signals.json: {e}", flush=True)
+    return bb_get_open_prs(config)
+
+
+def _entry_from_open_pr(pr: dict, issue_by_key: dict[str, dict], config: dict) -> dict:
+    """A queue entry for a Bitbucket PR; the ticket is the first Jira key in its branch or title (sprint data when known)."""
+    keys = _JIRA_KEY_RE.findall(pr.get("branch", "")) + _JIRA_KEY_RE.findall(pr.get("title", ""))
+    key = next((k for k in keys if k in issue_by_key), keys[0] if keys else "")
+    issue = issue_by_key.get(key, {})
+    base = _jira_base(config).rstrip("/")
+    return {
+        "id": str(pr.get("id", "")),
+        "title": pr.get("title", ""),
+        "author": pr.get("author", "unknown"),
+        "url": pr.get("url", ""),
+        "jira_url": f"{base}/browse/{key}" if base and key else "",
+        "age_days": round(pr.get("age_hours", 0) / 24, 1),
+        "jira_key": key,
+        "jira_summary": issue.get("summary", ""),
+        "jira_status": issue.get("status", ""),
+        "priority": issue.get("priority", ""),
+        "labels": issue.get("labels") or [],
+        "reviewers": pr.get("reviewers", []),
+        "approved_by": [],
+        "changes_requested_by": [],
+        "approval_count": 0,
+        "ci_status": "unknown",
+    }
 
 
 def _gather_github(config: dict) -> dict:

@@ -823,3 +823,26 @@ def test_pr_blocks_state_the_scope():
     from scripts.standup.slack_client import build_pr_blocks
     blocks = build_pr_blocks("Q", {"prs": [], "scope": {"me": "Ann Lee"}})
     assert any("Scope: Ann Lee only (--me)" in str(b) for b in blocks)
+
+
+def _prs(n):
+    return [{"id": str(i), "url": f"https://bitbucket.org/w/r/pull-requests/{i}", "author": "Goatbot",
+             "jira_key": f"K-{i}", "age_days": 1, "reviewers": [], "approved_by": []} for i in range(n)]
+
+
+def test_pr_blocks_stay_within_slack_limit_and_say_how_many_were_left_out():
+    """Slack rejects a message with more than 50 blocks, so a long queue is capped and points to the report."""
+    from scripts.standup.slack_client import build_pr_blocks, SLACK_MAX_BLOCKS
+    blocks = build_pr_blocks("Q", {"prs": _prs(195)})
+    assert len(blocks) <= SLACK_MAX_BLOCKS == 50
+    shown = sum(1 for b in blocks if b["type"] == "section" and "PR #" in b["text"]["text"])
+    assert 0 < shown < 195
+    note = blocks[-1]["elements"][0]["text"]
+    assert f"Showing {shown} of 195" in note and "report" in note
+
+
+def test_pr_blocks_have_no_cap_note_when_everything_fits():
+    from scripts.standup.slack_client import build_pr_blocks
+    blocks = build_pr_blocks("Q", {"prs": _prs(5)})
+    assert not any("Showing" in str(b) for b in blocks)
+    assert sum(1 for b in blocks if b["type"] == "section") == 5
