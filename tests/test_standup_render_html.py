@@ -2,7 +2,7 @@
 
 import json
 import pytest
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 from unittest.mock import patch
 
 
@@ -158,3 +158,106 @@ def test_mrkdwn_links_rendered_as_anchors(tmp_workspace, monkeypatch):
     html = _run_with_brief(tmp_workspace, monkeypatch, _make_signals(), brief_md=brief)
     assert '<a href="https://jira.com/browse/PROJ-123">PROJ-123</a>' in html
     assert "&lt;https://jira.com" not in html
+
+
+_ISSUES = [
+    {"key": "PROJ-1", "summary": "Add <thing>", "lane": "in_progress", "status": "In Progress", "assignee": "Ann",
+     "url": "https://j.test/PROJ-1", "is_blocked": True, "is_stale": False, "story_points": 3, "points_known": True},
+    {"key": "PROJ-2", "summary": "Fix it", "lane": "pending", "status": "To Do", "assignee": "Bob",
+     "url": "https://j.test/PROJ-2", "is_blocked": False, "is_stale": True, "story_points": 2, "points_known": True},
+]
+_PRS = [{"id": 7, "title": "PROJ-1 add thing", "branch": "feature/x", "author": "Bo", "age_hours": 60,
+         "reviewers": ["Cy"], "url": "https://bb.test/7"}]
+
+
+def _dash(tmp_workspace, monkeypatch):
+    signals = _make_signals(issues=_ISSUES)
+    signals["open_prs"] = _PRS
+    return _run(tmp_workspace, monkeypatch, signals)
+
+
+def test_headline_tiles_count_open_blocked_silent_and_waiting_prs(tmp_workspace, monkeypatch):
+    html = _dash(tmp_workspace, monkeypatch)
+    for value, label in [("2", "Open tickets"), ("1", "Blocked"), ("1", "Silent"), ("1", "Open PRs"), ("1", "PRs waiting over 2d")]:
+        assert f"<b>{value}</b><span>{label}</span>" in html
+
+
+def test_stage_tracker_shows_each_ticket_with_its_stage_and_escapes_titles(tmp_workspace, monkeypatch):
+    html = _dash(tmp_workspace, monkeypatch)
+    assert '<a href="https://j.test/PROJ-1">PROJ-1</a>' in html
+    assert "Add &lt;thing&gt;" in html
+    assert "stage-blocked" in html      # PROJ-1 is blocked at "PR open" (linked PR 7)
+    assert "<th class='num'>PR open</th>" in html
+
+
+def test_needs_review_lists_prs_with_age_author_and_waiting_reviewers(tmp_workspace, monkeypatch):
+    html = _dash(tmp_workspace, monkeypatch)
+    assert 'href="https://bb.test/7"' in html and 'title="PROJ-1 add thing"' in html
+    assert "2d 12h" in html and "Bo" in html and "Cy" in html
+
+
+def test_no_prs_means_no_needs_review_card_rows(tmp_workspace, monkeypatch):
+    html = _run(tmp_workspace, monkeypatch, _make_signals(issues=_ISSUES))
+    assert "Needs review" in html and "No data." in html
+
+
+def test_me_scope_is_named_in_the_report(tmp_workspace, monkeypatch):
+    signals = _make_signals(issues=_ISSUES)
+    signals["scope"] = {"me": "Ann Lee"}
+    assert "Scope: Ann Lee only (--me)" in _run(tmp_workspace, monkeypatch, signals)
+
+
+def test_unresolved_me_note_is_shown(tmp_workspace, monkeypatch):
+    signals = _make_signals()
+    signals["scope_note"] = "--me could not be resolved to your account, so this is the whole team."
+    assert "so this is the whole team" in _run(tmp_workspace, monkeypatch, signals)
+
+
+def _monday():
+    from scripts.common.progress import insights
+    return insights.week_start(date.today())
+
+
+def _event(kind, who="Ann", when=None):
+    when = when or f"{_monday().isoformat()}T09:00:00+00:00"
+    return {"kind": kind, "who": who, "when": when, "ref": "#7", "url": "https://bb.test/7", "title": "Fix it"}
+
+
+def _with(signals, **kw):
+    return {**signals, **kw}
+
+
+def test_deadlines_card_lists_dated_open_tickets_with_orgs_label_pills(tmp_workspace, monkeypatch):
+    monkeypatch.setenv("DEADLINE_LABELS", "Vulnerability:vuln")
+    due = (date.today() + timedelta(days=30)).isoformat()
+    issues = [{**_ISSUES[0], "due_date": due, "labels": ["Vulnerability"]}, {**_ISSUES[1]}]
+    html = _run(tmp_workspace, monkeypatch, _with(_make_signals(issues=issues)))
+    assert "Deadlines" in html and "30d left" in html and "pill pill-vuln" in html and "PROJ-1" in html
+
+
+def test_insights_card_counts_this_weeks_events_for_the_team_only(tmp_workspace, monkeypatch):
+    signals = _with(_make_signals(issues=_ISSUES), team_members=["Ann"],
+                    insights={"events": [_event("merged", "Ann"), _event("merged", "Bob")], "available": ["merged"], "truncated": False})
+    html = _run(tmp_workspace, monkeypatch, signals)
+    assert "Insights" in html and "PRs merged" in html
+    row = html[html.index("PRs merged"):].split("</tr>")[0]
+    assert "<td class='heat heat-1'>1</td>" in row            # Ann's merge on Monday, not Bob's
+    assert "Approvals given" in html and "heat " in html      # unavailable metric shows dashes
+
+
+def test_truncated_insights_say_so(tmp_workspace, monkeypatch):
+    signals = _with(_make_signals(), insights={"events": [], "available": ["merged"], "truncated": True})
+    assert "Partial: only the most recently updated" in _run(tmp_workspace, monkeypatch, signals)
+
+
+def test_no_insights_card_when_the_fetch_is_switched_off(tmp_workspace, monkeypatch):
+    assert "Insights" not in _run(tmp_workspace, monkeypatch, _make_signals())
+
+
+def test_activity_card_merges_pr_events_and_ticket_comments_newest_first(tmp_workspace, monkeypatch):
+    now = datetime.now(timezone.utc)
+    issues = [{**_ISSUES[0], "recent_comments": [{"author": "Cy", "text": "looks good", "created": (now - timedelta(minutes=30)).isoformat()}]}]
+    signals = _with(_make_signals(issues=issues), insights={"events": [_event("merged", "Ann", (now - timedelta(hours=2)).isoformat())], "available": ["merged"]})
+    html = _run(tmp_workspace, monkeypatch, signals)
+    assert "Activity" in html
+    assert html.index("commented on PROJ-1: looks good") < html.index("merged #7 Fix it")

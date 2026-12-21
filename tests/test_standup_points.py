@@ -50,8 +50,8 @@ class TestJiraIssues:
         assert s["points_known"] is False and points.unpointed_note(s).startswith("Story points could not be read")
         assert "points unavailable" in points.prompt_block(s)
 
-    def test_the_fields_requested_include_the_point_field_and_issue_type(self):
-        assert points.jira_fields(FIELDS) == ",customfield_10016,issuetype"
+    def test_the_fields_requested_include_the_point_field_issue_type_and_due_date(self):
+        assert points.jira_fields(FIELDS) == ",customfield_10016,issuetype,duedate"
 
 
 class TestGitHubIssues:
@@ -60,6 +60,11 @@ class TestGitHubIssues:
 
     def norm(self, labels, closed=False):
         return gather_gh._normalise_issue(self.raw(labels), datetime.now(timezone.utc) - timedelta(days=2), closed=closed)
+
+    def test_due_date_is_the_milestones_due_on(self):
+        raw = self.raw([]) | {"milestone": {"title": "v1", "dueOn": "2026-12-31T00:00:00Z"}}
+        assert gather_gh._normalise_issue(raw, datetime.now(timezone.utc) - timedelta(days=2))["due_date"] == "2026-12-31T00:00:00Z"
+        assert self.norm([])["due_date"] is None
 
     def test_lane_comes_from_state_and_labels_and_points_from_a_label(self):
         assert (self.norm(["sp:3"])["lane"], self.norm(["sp:3"])["story_points"]) == ("pending", 3.0)
@@ -78,7 +83,7 @@ class TestRendering:
 
     def test_html_board_and_people_tables(self):
         s = signals(RAWS)
-        html = render_html._board_status_rows(s) + render_html._people_section(s)
+        html = render_html.board_table(s) + render_html.people_table(s)
         assert "4 pts (2)" in html and "8 pts (1)" in html and "Points by person" in html and "have no story points" in html
 
     def test_issues_without_a_board_are_not_counted_in_every_sprint(self):
@@ -95,7 +100,7 @@ class TestRendering:
         s = {"tracker": "github", "issues": open_, "done_issues": done, "all_sprints": []}
         md = post._board_status_md(s)
         assert "| github | Current scope | 0 pts (0) | 5 pts (1) | 0 pts (0) | 8 pts (1) | 13 pts (2) |" in md
-        assert "8 pts (1)" in render_html._board_status_rows(s)
+        assert "8 pts (1)" in render_html.board_table(s)
         assert "done 8 pts (1)" in points.prompt_block(s)
 
     def test_signals_from_before_lanes_existed_still_render(self):

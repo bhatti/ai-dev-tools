@@ -16,15 +16,18 @@ import json
 import re
 import sys
 from datetime import date, datetime, timezone
+from html import escape
 from pathlib import Path
 
-from scripts.common.slack_emoji import convert_slack_emoji
-
-from scripts.common import sprint_load
+from scripts.common import scope, sprint_load
 from scripts.common.config import load_config, get_workspace_dir
-from scripts.standup import points
+from scripts.common.dashboard import components as ui
+from scripts.common.dashboard import theme
+from scripts.common.progress import activity, deadlines, insights, stages
 from scripts.common.report_utils import write_report
+from scripts.common.slack_emoji import convert_slack_emoji
 from scripts.common.slack_format import strip_section_heading
+from scripts.standup import points
 
 
 # ---------------------------------------------------------------------------
@@ -154,139 +157,110 @@ def _inline_md(s: str) -> str:
 
 
 # ---------------------------------------------------------------------------
-# Board status table from signals
+# Dashboard cards
 # ---------------------------------------------------------------------------
 
-def _board_status_rows(signals: dict) -> str:
-    """Sprint rows: points and issue count per lane (pending / in progress / review / done), total and days left."""
-    rows = ""
-    for r in points.board_rows(signals, date.today()):
-        board, sprint = _esc(r["board"]), _esc(r["sprint"])
-        cells = "".join(f"<td class='text-center {_LANE_CLASS.get(lane, '')}'>{_esc(text)}</td>" for lane, text in r["cells"].items())
-        rows += f"<tr><td>{board}</td><td>{sprint}</td>{cells}<td class='text-center'><strong>{_esc(r['total'])}</strong></td><td class='text-center'>{_esc(r['days_left'])}</td></tr>"
-    return rows
+WAITING_HOURS = 48
 
 
-def _people_rows(signals: dict) -> str:
-    rows = ""
-    for r in points.people_rows(signals):
-        cells = "".join(f"<td class='text-center {_LANE_CLASS.get(lane, '')}'>{_esc(text)}</td>" for lane, text in r["cells"].items())
-        rows += f"<tr><td>{_esc(r['person'])}</td>{cells}<td class='text-center'><strong>{_esc(r['total'])}</strong></td></tr>"
-    return rows
+def _age(hours: float | None) -> str:
+    """``60`` -> ``2d 12h``; unknown -> "—"."""
+    if hours is None:
+        return ui.DASH
+    days, rest = divmod(int(hours), 24)
+    return f"{days}d {rest}h" if days else f"{rest}h"
 
 
-def _people_section(signals: dict) -> str:
-    rows = _people_rows(signals)
-    note = points.unpointed_note(signals)
+def _tiles(signals: dict) -> str:
+    issues = [*signals.get("issues", []), *signals.get("done_issues", [])]
+    open_issues = [i for i in issues if i.get("lane") != "done"]
+    prs = signals.get("open_prs", [])
+    return ui.stat_tiles([
+        ("Open tickets", len(open_issues)),
+        ("Blocked", sum(bool(i.get("is_blocked")) for i in open_issues)),
+        ("Silent", sum(bool(i.get("is_stale")) for i in open_issues)),
+        ("Open PRs", len(prs)),
+        ("PRs waiting over 2d", sum((p.get("age_hours") or 0) > WAITING_HOURS for p in prs)),
+    ])
+
+
+def board_table(signals: dict) -> str:
+    """Sprint card: points and issue count per lane (pending / in progress / review / done), total and days left."""
+    lanes = [sprint_load.LANE_LABELS[lane].capitalize() for lane in sprint_load.LANES]
+    rows = [[escape(r["board"]), escape(r["sprint"]), *(escape(c) for c in r["cells"].values()), f"<b>{escape(r['total'])}</b>",
+             ui.DASH if r["days_left"] == "?" else escape(r["days_left"])] for r in points.board_rows(signals, date.today())]
+    return ui.card("Board status", ui.table(["Board", "Sprint", *lanes, "Total", "Days left"], rows, numeric=range(2, 4 + len(lanes))) if rows else "")
+
+
+def people_table(signals: dict) -> str:
+    """Points-by-person card (busiest first); empty when nobody has issues."""
+    rows = [[escape(r["person"]), *(escape(c) for c in r["cells"].values()), f"<b>{escape(r['total'])}</b>"] for r in points.people_rows(signals)]
     if not rows:
         return ""
-    lanes = "".join(f"<th class='text-center'>{sprint_load.LANE_LABELS[lane].capitalize()}</th>" for lane in sprint_load.LANES)
-    return (f"<h3>Points by person</h3>\n<table class='table table-bordered table-sm'>\n<thead class='table-dark'><tr><th>Person</th>{lanes}"
-            f"<th class='text-center'>Total</th></tr></thead>\n<tbody>{rows}</tbody>\n</table>"
-            + (f"\n<p class='text-muted small'>{_esc(note)}</p>" if note else ""))
+    lanes = [sprint_load.LANE_LABELS[lane].capitalize() for lane in sprint_load.LANES]
+    note = points.unpointed_note(signals)
+    note_html = f"<p class='muted'>{escape(note)}</p>" if note else ""
+    return ui.card("Points by person", ui.table(["Person", *lanes, "Total"], rows, numeric=range(1, 2 + len(lanes))) + note_html)
 
 
-_LANE_CLASS = {"in_progress": "text-warning", "review": "text-warning", "done": "text-success"}
+def _tracker_card(signals: dict) -> str:
+    issues = [*signals.get("issues", []), *signals.get("done_issues", [])]
+    rows = stages.tracker_rows(issues, signals.get("open_prs", []))
+    return ui.card("Progress by ticket", ui.stage_tracker(rows, stages.STAGES) if rows else "", "stage from status and linked PRs")
 
 
-# ---------------------------------------------------------------------------
-# Full HTML template
-# ---------------------------------------------------------------------------
+def _needs_review_card(signals: dict) -> str:
+    rows = [[ui.link(f"#{r['id']}", r["url"], r["title"]), escape(r["author"]), _age(r["age_hours"]),
+             escape(", ".join(r["waiting_on"])) if r["waiting_on"] else ui.pill("warn", "no reviewer"), ui.ci_dots(r)]
+            for r in stages.needs_review_rows(signals.get("open_prs", []))]
+    body = ui.table(["PR", "Author", "Waiting", "Waiting on", "CI · approvals"], rows) if rows else ""
+    return ui.card("Needs review", body, "longest waiting first")
 
-_HTML = """\
-<!doctype html>
-<html lang="en">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Standup Report — {report_date}</title>
-  <style>
-    *, *::before, *::after {{ box-sizing: border-box; }}
-    body {{
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
-      font-size: .9rem; line-height: 1.6; color: #212529;
-      max-width: 1200px; margin: 0 auto; padding: 1.25rem 1.5rem;
-    }}
-    h2 {{ font-size: 1.4rem; margin: 0 0 .75rem; }}
-    h3 {{ font-size: 1.15rem; margin: 1.5rem 0 .5rem; border-bottom: 1px solid #dee2e6; padding-bottom: .25rem; }}
-    h4, h5 {{ margin: 1rem 0 .4rem; }}
-    p {{ margin: .4rem 0 .6rem; }}
-    a {{ color: #0d6efd; }}
-    code {{
-      background: #f0f2f5; padding: .15rem .35rem; border-radius: .25rem; font-size: .85em;
-      font-family: "SFMono-Regular", Consolas, "Liberation Mono", Menlo, monospace;
-    }}
-    pre {{ background: #f8f9fa; padding: .75rem 1rem; border-radius: .375rem; font-size: .8rem; overflow-x: auto; border: 1px solid #e9ecef; }}
-    pre code {{ background: none; padding: 0; }}
-    ul, ol {{ padding-left: 1.4rem; margin-bottom: .5rem; }}
-    li {{ margin-bottom: .2rem; }}
-    hr {{ border: 0; border-top: 1px solid #dee2e6; margin: 1rem 0; }}
-    strong {{ font-weight: 600; }}
-    /* Board status table */
-    .table {{ width: 100%; border-collapse: collapse; margin: .5rem 0 1rem; font-size: .875rem; }}
-    .table th {{ background: #212529; color: #fff; font-weight: 600; padding: .45rem .75rem; border: 1px solid #dee2e6; text-align: left; white-space: nowrap; }}
-    .table td {{ border: 1px solid #dee2e6; padding: .4rem .75rem; vertical-align: top; }}
-    .table-sm th, .table-sm td {{ padding: .3rem .6rem; }}
-    tbody tr:nth-child(odd) {{ background: #f8f9fa; }}
-    tbody tr:hover {{ background: #dbe9ff; }}
-    .text-center {{ text-align: center; }}
-    .text-success {{ color: #198754; font-weight: 600; }}
-    .text-warning {{ color: #b45309; font-weight: 600; }}
-    .text-muted {{ color: #6c757d; }}
-    .small {{ font-size: .8rem; }}
-    .d-flex {{ display: flex; }}
-    .align-items-center {{ align-items: center; }}
-    .justify-content-between {{ justify-content: space-between; }}
-    .mb-0 {{ margin-bottom: 0; }}
-    .mb-3 {{ margin-bottom: 1rem; }}
-    /* Risk and brief sections */
-    .risk-high {{ border-left: 4px solid #dc3545; padding-left: .75rem; margin-bottom: .75rem; }}
-    .risk-med  {{ border-left: 4px solid #ffc107; padding-left: .75rem; margin-bottom: .75rem; }}
-    .risk-low  {{ border-left: 4px solid #0dcaf0; padding-left: .75rem; margin-bottom: .75rem; }}
-    .brief-section {{ background: #f8f9fa; border-radius: .5rem; padding: 1rem 1.25rem; margin-bottom: 1rem; border: 1px solid #e9ecef; }}
-    .brief-section hr {{ border-color: #dee2e6; }}
-  </style>
-</head>
-<body>
 
-<div class="d-flex align-items-center justify-content-between mb-3">
-  <h2 class="mb-0">📋 Standup Report — {report_date}</h2>
-  <span class="text-muted small">Generated {generated_at}</span>
-</div>
+def _team(signals: dict) -> set[str] | None:
+    """The people the report is about (sprint assignees, or just the requester for ``--me``); None means everyone."""
+    return set(signals["team_members"]) if signals.get("team_members") else None
 
-<!-- ── Board Status ──────────────────────────────────────────────────────── -->
-<h3>Board Status</h3>
-<table class="table table-bordered table-sm">
-  <thead class="table-dark">
-    <tr>
-      <th>Board</th><th>Sprint</th>
-      <th class="text-center">Pending</th>
-      <th class="text-center">In progress</th>
-      <th class="text-center">Review</th>
-      <th class="text-center">Done</th>
-      <th class="text-center">Total</th>
-      <th class="text-center">Days Left</th>
-    </tr>
-  </thead>
-  <tbody>
-    {board_rows}
-  </tbody>
-</table>
 
-{people_section}
+def _deadlines_card(signals: dict, label_spec: str | None) -> str:
+    issues = [*signals.get("issues", []), *signals.get("done_issues", [])]
+    today = date.today()
+    rows = [[ui.link(r["key"], r["url"], r["title"]), escape(r["title"]), ui.pill(*r["pill"]) if r["pill"] else "", ui.countdown(r["due"], today)]
+            for r in deadlines.rows(issues, today, deadlines.parse_labels(label_spec))]
+    return ui.card("Deadlines", ui.table(["Ticket", "Title", "", "Due"], rows) if rows else "", "open tickets with a due date")
 
-{brief_html}
 
-{risk_section}
+def _insights_card(signals: dict) -> str:
+    data = signals.get("insights")
+    if not data:     # switched off (INSIGHTS=off) or not gathered: say nothing rather than show a grid of dashes
+        return ""
+    grid = insights.grid(data.get("events", []), date.today(), data.get("available", []), _team(signals))
+    note = "<p class='muted'>Partial: only the most recently updated PRs and bugs were read.</p>" if data.get("truncated") else ""
+    return ui.card("Insights", ui.heatgrid(grid["columns"], grid["rows"]) + note, "this week")
 
-</body>
-</html>
-"""
+
+def _activity_card(signals: dict) -> str:
+    team = _team(signals)
+    events = [e for e in (signals.get("insights") or {}).get("events", []) if team is None or e.get("who") in team]
+    comments = [{"key": i["key"], **c} for i in signals.get("issues", []) for c in i.get("recent_comments", [])]
+    return ui.card("Activity", ui.feed(activity.feed(events, comments, datetime.now(timezone.utc))), "newest first")
+
+
+def _brief_card(brief_md: str) -> str:
+    return ui.card("Standup brief", f'<div class="brief-section">\n{_md_to_html(brief_md)}\n</div>') if brief_md else ""
+
+
+def _risk_card(risk_md: str) -> str:
+    return ui.card("Risk Report", _md_to_html(risk_md)) if risk_md else ""
 
 
 # ---------------------------------------------------------------------------
 # Main
 # ---------------------------------------------------------------------------
+
+def _read_section(path: Path) -> str:
+    return strip_section_heading(path.read_text().strip()) if path.exists() else ""
+
 
 def main() -> None:
     config = load_config(required=[])
@@ -298,33 +272,18 @@ def main() -> None:
         sys.exit(1)
 
     signals = json.loads(signals_path.read_text())
+    brief_md = _read_section(workspace_dir / "standup_brief.md")
+    if brief_md:
+        print(f"[render_html] included standup_brief.md ({len(brief_md)} chars)", flush=True)
 
-    risk_report_path = workspace_dir / "risk_report.md"
-    risk_md = strip_section_heading(risk_report_path.read_text().strip()) if risk_report_path.exists() else ""
-    risk_section = (
-        f'<h3>Risk Report</h3>\n<div class="risk-detail">\n{_md_to_html(risk_md)}\n</div>'
-        if risk_md else ""
-    )
-
-    brief_path = workspace_dir / "standup_brief.md"
-    brief_html = ""
-    if brief_path.exists():
-        brief_md = strip_section_heading(brief_path.read_text().strip())
-        if brief_md:
-            brief_html = f'<div class="brief-section">\n{_md_to_html(brief_md)}\n</div>'
-            print(f"[render_html] included standup_brief.md ({len(brief_md)} chars)", flush=True)
-
-    report_date = date.today().isoformat()
-    generated_at = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
-
-    html = _HTML.format(
-        report_date=report_date,
-        generated_at=generated_at,
-        board_rows=_board_status_rows(signals),
-        people_section=_people_section(signals),
-        brief_html=brief_html,
-        risk_section=risk_section,
-    )
+    today = date.today().isoformat()
+    body = "".join([
+        _tiles(signals), board_table(signals), _tracker_card(signals), _needs_review_card(signals),
+        _deadlines_card(signals, config.get("DEADLINE_LABELS")), _insights_card(signals), _activity_card(signals), people_table(signals),
+        _brief_card(brief_md), _risk_card(_read_section(workspace_dir / "risk_report.md")),
+    ])
+    generated = f"Generated {datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M UTC')}"
+    html = theme.page(f"Standup Report — {today}", body, " · ".join(filter(None, [scope.describe(signals), generated])))
 
     reports_dir = workspace_dir / "reports"
     reports_dir.mkdir(parents=True, exist_ok=True)

@@ -569,6 +569,13 @@ class TestDeploymentRiskSection:
         assert "Requires merged PR history" not in result
 
 
+class TestHeatZone:
+    def test_zone_boundaries(self):
+        from scripts.mq.report import heat_zone
+        assert [heat_zone(x) for x in (1.0, 0.90, 0.899, 0.70, 0.699, 0.50, 0.499, 0.0)] == [
+            "cell-ok", "cell-ok", "cell-warn", "cell-warn", "cell-danger", "cell-danger", "cell-bad", "cell-bad"]
+
+
 class TestRiskHeatmapHtml:
     def _write_prs(self, tmp_path, n=20, bug_count=2):
         prs = _make_prs(n - bug_count, pr_type="feature") + _make_prs(bug_count, pr_type="bug")
@@ -592,8 +599,8 @@ class TestRiskHeatmapHtml:
         self._write_prs(tmp_path)
         _generate_risk_heatmap_html(tmp_path, reports)
         html = (reports / "risk_heatmap.html").read_text()
-        assert "#2ea043" in html  # green
-        assert "#cf222e" in html  # red
+        assert "cell-ok" in html   # green zone (>=90% success)
+        assert "cell-bad" in html  # red zone (<50%)
 
     def test_heatmap_has_current_position(self, tmp_path):
         reports = tmp_path / "reports"

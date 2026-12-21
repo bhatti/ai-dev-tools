@@ -120,3 +120,17 @@ def test_slack_text_is_plain_text(mock_post, tmp_workspace, monkeypatch):
     assert "**" not in slack_text
     # Must contain the board status section
     assert "BOARD STATUS" in slack_text or "Board Status" in slack_text or "My Board" in slack_text
+
+
+@patch("scripts.standup.post.post_report", return_value=True)
+def test_slack_message_states_the_scope(mock_post, tmp_workspace, monkeypatch):
+    """A --me report says whose work it shows, so a teammate reading the thread is not misled."""
+    monkeypatch.setenv("WORKSPACE_DIR", str(tmp_workspace))
+    (tmp_workspace / "standup_brief.md").write_text(BRIEF)
+    (tmp_workspace / "synthesize_result.json").write_text(json.dumps(SYNTH_RESULT))
+    (tmp_workspace / "signals.json").write_text(json.dumps({"scope": {"me": "Ann Lee"}, "issues": [], "open_prs": []}))
+
+    from scripts.standup.post import main
+    with pytest.raises(SystemExit):
+        main()
+    assert "Scope: Ann Lee only (--me)" in mock_post.call_args.args[1]

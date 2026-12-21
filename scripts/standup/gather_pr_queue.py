@@ -32,7 +32,7 @@ import requests
 
 from scripts.common.config import get_workspace_dir, load_config, worker_count
 from scripts.common.pr_signals import tracker_name
-from scripts.common import team_resolver
+from scripts.common import scope, team_resolver
 from scripts.common.pr_metrics import QUEUE_COLUMNS, enrich_with_signals
 from scripts.standup.gather_jira import (
     get_active_sprints,
@@ -501,6 +501,7 @@ def main() -> None:
 
     _enrich_prs_with_metrics(result.get("prs", []), config, default_tracker)
     enrich_with_signals(result.get("prs", []), tracker_name(default_tracker), config, columns=QUEUE_COLUMNS, workspace=workspace_dir)
+    result = scope.apply_queue(config, default_tracker, result)
 
     out_path = workspace_dir / "pr_queue.json"
     out_path.write_text(json.dumps(result, indent=2))

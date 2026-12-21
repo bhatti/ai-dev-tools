@@ -475,3 +475,19 @@ class TestEnrichPrsWithMetrics:
         assert pr["pr_type"] == "bug"
         assert pr["total_loc"] == 0
         assert "risk_tier" in pr
+
+
+def test_main_narrows_the_queue_for_me(tmp_path, monkeypatch):
+    from scripts.standup import gather_pr_queue as g
+    cfg = {"DEFAULT_TRACKER": "jira", "SLACK_MESSAGE": "--me", "WORKSPACE_DIR": str(tmp_path)}
+    result = {"sprint": "S", "pr_count": 2, "prs": [{"author": "Ann Lee", "reviewers": []}, {"author": "Bob", "reviewers": []}]}
+    me = {"account_id": "a", "display_name": "Ann Lee", "login": ""}
+    monkeypatch.setattr(g, "load_config", lambda required=None: cfg)
+    monkeypatch.setattr(g, "get_workspace_dir", lambda c: tmp_path)
+    monkeypatch.setattr(g, "_gather_jira", lambda c, w: result)
+    monkeypatch.setattr(g, "_enrich_prs_with_metrics", lambda *a, **k: None)
+    monkeypatch.setattr(g, "enrich_with_signals", lambda *a, **k: None)
+    monkeypatch.setattr("scripts.common.scope.resolve_me", lambda c, t: me)
+    g.main()
+    out = json.loads((tmp_path / "pr_queue.json").read_text())
+    assert out["pr_count"] == 1 and out["scope"] == {"me": "Ann Lee"}

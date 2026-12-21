@@ -17,6 +17,7 @@ from datetime import datetime, timezone, timedelta
 
 import requests
 
+from scripts.common import scope
 from scripts.common.pr_metrics import PRIORITY_EMOJI, RISK_EMOJI
 
 
@@ -311,6 +312,8 @@ def build_pr_blocks(title: str, pr_data: dict) -> list:
         {"type": "header", "text": {"type": "plain_text", "text": header_text[:150], "emoji": True}},
         {"type": "divider"},
     ]
+    if scope_line := scope.describe(pr_data):
+        blocks.append({"type": "context", "elements": [{"type": "mrkdwn", "text": scope_line}]})
     if not prs:
         blocks.append({"type": "section", "text": {"type": "mrkdwn", "text": "_No open PRs found._"}})
         return blocks

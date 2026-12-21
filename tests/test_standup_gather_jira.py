@@ -25,6 +25,12 @@ from scripts.standup.bb_helpers import get_open_prs
 # Fixtures
 # ---------------------------------------------------------------------------
 
+@pytest.fixture(autouse=True)
+def _no_live_insights(monkeypatch):
+    """The weekly-insights fetch talks to the trackers; these tests exercise gathering, not that fetch (covered in test_progress_events)."""
+    monkeypatch.setattr("scripts.standup.gather_jira.progress_events.gather", lambda *a, **k: {})
+
+
 @pytest.fixture
 def jira_config(tmp_workspace):
     return {
@@ -313,6 +319,51 @@ def test_main_no_value_team_filter_treated_as_empty(
 
     signals = json.loads((tmp_workspace / "signals.json").read_text())
     assert len(signals["issues"]) == 2
+
+
+@patch("scripts.common.scope.jira_api.resolve_user", return_value={"account_id": "acc-a", "display_name": "Alice"})
+@patch("scripts.standup.gather_jira.get_standup_messages", return_value=[])
+@patch("scripts.standup.gather_jira.get_open_prs", return_value=[])
+@patch("scripts.standup.gather_jira.search_my_open_issues", return_value=[])
+@patch("scripts.standup.gather_jira.get_sprint_issues")
+@patch("scripts.standup.gather_jira.get_active_sprints")
+@patch("scripts.standup.gather_jira.get_current_jira_user")
+def test_main_me_keeps_only_the_requesters_issues(
+    mock_user, mock_sprints, mock_issues, mock_my, mock_prs, mock_slack, mock_resolve,
+    tmp_workspace, monkeypatch,
+):
+    """`--me` in the Slack text narrows signals.json and the result counts to the Slack user's own issues."""
+    monkeypatch.setenv("WORKSPACE_DIR", str(tmp_workspace))
+    monkeypatch.setenv("JIRA_BASE_URL", "https://test.atlassian.net")
+    monkeypatch.setenv("JIRA_EMAIL", "test@example.com")
+    monkeypatch.setenv("JIRA_API_TOKEN", "token123")
+    monkeypatch.setenv("JIRA_PROJECT", "PROJ")
+    monkeypatch.setenv("SLACK_MESSAGE", "standup --me")
+    monkeypatch.setenv("SLACK_USER_TAG", "alice@example.com")
+
+    mock_user.return_value = {"displayName": "Test User"}
+    mock_sprints.return_value = [{"id": 10, "name": "Sprint 1", "state": "active", "endDate": "2026-08-01",
+                                  "_board_names": ["My Board"], "_board_name": "My Board"}]
+    mock_issues.return_value = [_make_raw_issue("PROJ-1", "Alice"), _make_raw_issue("PROJ-2", "Bob")]
+
+    from scripts.standup.gather_jira import main
+    with pytest.raises(SystemExit) as exc_info:
+        main()
+    assert exc_info.value.code == 0
+
+    signals = json.loads((tmp_workspace / "signals.json").read_text())
+    assert [i["key"] for i in signals["issues"]] == ["PROJ-1"]
+    assert signals["scope"] == {"me": "Alice"} and signals["team_members"] == ["Alice"]
+    assert json.loads((tmp_workspace / "gather_result.json").read_text())["issue_count"] == 1
+
+
+def test_normalise_issue_carries_the_due_date(jira_config):
+    raw = _make_raw_issue("PROJ-5")
+    raw["fields"]["duedate"] = "2026-12-31"
+    stale_cutoff = datetime.now(timezone.utc) - timedelta(days=2)
+    assert _normalise_issue(raw, stale_cutoff, jira_config, 26)["due_date"] == "2026-12-31"
+    del raw["fields"]["duedate"]
+    assert _normalise_issue(raw, stale_cutoff, jira_config, 26)["due_date"] is None
 
 
 # ---------------------------------------------------------------------------

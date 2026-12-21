@@ -375,3 +375,14 @@ def test_pr_queue_markdown_gh_style_pr():
     assert "🔥 auth" in md
     assert "feature" in md
     assert "120" in md
+
+
+def test_pr_queue_markdown_states_the_scope():
+    data = {**_sample_pr_data(), "scope": {"me": "Ann Lee"}}
+    assert "_Scope: Ann Lee only (--me)_" in _pr_queue_to_markdown(data, "Q")
+    assert "Scope:" not in _pr_queue_to_markdown(_sample_pr_data(), "Q")
+
+
+def test_pr_queue_markdown_says_when_me_was_not_honoured():
+    data = {**_sample_pr_data(), "scope_note": "--me could not be resolved to your account, so this is the whole team."}
+    assert "_--me could not be resolved" in _pr_queue_to_markdown(data, "Q")

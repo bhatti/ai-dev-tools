@@ -43,7 +43,11 @@ import urllib3
 # so the module-level suppression does not affect unrelated code.
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
+from html import escape
+
 from scripts.common.config import get_workspace_dir, load_config
+from scripts.common.dashboard import components as ui
+from scripts.common.dashboard import theme
 from scripts.common.report_utils import write_report
 from scripts.common.slack_format import format_for_slack
 from scripts.standup.slack_client import post_report
@@ -1227,6 +1231,11 @@ def _build_report(workspace: Path, pr_number: str, title: str) -> tuple[str, dic
     return "\n".join(ordered), ctx
 
 
+def heat_zone(success: float) -> str:
+    """Colour zone of a batch-success probability: >=90% ok, >=70% warn, >=50% danger, else bad."""
+    return "cell-ok" if success >= 0.90 else "cell-warn" if success >= 0.70 else "cell-danger" if success >= 0.50 else "cell-bad"
+
+
 def _generate_risk_heatmap_html(workspace: Path, reports_dir: Path) -> None:
     """Generate a standalone HTML risk heatmap showing batch size vs defect rate.
 
@@ -1276,143 +1285,53 @@ def _generate_risk_heatmap_html(workspace: Path, reports_dir: Path) -> None:
     defect_rates = [0.005, 0.01, 0.02, 0.03, 0.05, 0.07, 0.10, 0.15, 0.20]
     batch_sizes = [1, 3, 5, 10, 15, 20, 30, 50, 75, 100]
 
-    rows_html = []
+    def is_here(dr: float | None, bs: int | None) -> bool:
+        row = dr is None or abs(dr - actual_defect_rate) <= 0.015
+        col = bs is None or abs(bs - avg_batch) <= max(5, avg_batch * 0.3)
+        return row and col
+
+    rows = []
     for dr in defect_rates:
         dr_pct = dr * 100
-        dr_label = f"{dr_pct:.1f}%"
-        is_current_row = abs(dr - actual_defect_rate) <= 0.015
         cells = []
         for bs in batch_sizes:
-            success = merge_batch_success(dr, bs)
-            pct = round(success * 100, 1)
-            if success >= 0.90:
-                bg = "#2ea043"
-            elif success >= 0.70:
-                bg = "#d4a017"
-            elif success >= 0.50:
-                bg = "#e3822a"
-            else:
-                bg = "#cf222e"
-            is_current = (
-                is_current_row
-                and abs(bs - avg_batch) <= max(5, avg_batch * 0.3)
-            )
-            border = "3px solid #0969da" if is_current else "1px solid #30363d"
-            marker = " ★" if is_current else ""
-            tooltip = (
-                f"Defect rate {dr_pct:.1f}% means {dr_pct:.1f} out of 100 PRs are buggy. "
-                f"Deploying {bs} PRs at once → {pct}% chance all are clean."
-            )
-            cells.append(
-                f'<td title="{tooltip}" style="background:{bg};color:#fff;border:{border};'
-                f'text-align:center;padding:6px;font-size:13px;min-width:55px;cursor:help">'
-                f'{pct}%{marker}</td>'
-            )
-        row_bg = "#1c2333" if is_current_row else "#161b22"
-        row_extra = "font-size:14px;" if is_current_row else ""
-        row_tip = f"{dr_pct:.1f}% of PRs in the queue are bug/security fixes"
-        rows_html.append(
-            f'<tr><td title="{row_tip}" style="padding:6px;font-weight:bold;background:{row_bg};'
-            f'color:#c9d1d9;text-align:right;{row_extra}cursor:help">'
-            f'{dr_label}{"  ◄" if is_current_row else ""}</td>{"".join(cells)}</tr>'
-        )
+            pct = round(merge_batch_success(dr, bs) * 100, 1)
+            here = is_here(dr, bs)
+            tip = (f"Defect rate {dr_pct:.1f}% means {dr_pct:.1f} out of 100 PRs are buggy. "
+                   f"Deploying {bs} PRs at once → {pct}% chance all are clean.")
+            cells.append(f'<td class="{heat_zone(pct / 100)}{" cell-here" if here else ""}" title="{escape(tip)}">{pct}%{" ★" if here else ""}</td>')
+        row_here = is_here(dr, None)
+        tip = f"{dr_pct:.1f}% of PRs in the queue are bug/security fixes"
+        rows.append(f'<tr><th title="{escape(tip)}">{dr_pct:.1f}%{"  ◄" if row_here else ""}</th>{"".join(cells)}</tr>')
+    header = "".join(
+        f'<th class="num" title="Deploy {bs} PRs together in one release batch">{bs}{" ▼" if is_here(None, bs) else ""}</th>' for bs in batch_sizes)
+    grid = (f'<table><thead><tr><th title="% of PRs in queue that are bug/security fixes">Defect Rate ↓ \\ Batch →</th>{header}</tr></thead>'
+            f'<tbody>{"".join(rows)}</tbody></table>')
 
-    header_cells = ""
-    for bs in batch_sizes:
-        is_cur_col = abs(bs - avg_batch) <= max(5, avg_batch * 0.3)
-        col_tip = f"Deploy {bs} PRs together in one release batch"
-        col_bg = "#1c2333" if is_cur_col else "#161b22"
-        col_marker = " ▼" if is_cur_col else ""
-        header_cells += (
-            f'<th title="{col_tip}" style="padding:6px;background:{col_bg};'
-            f'color:#c9d1d9;min-width:55px;cursor:help">{bs}{col_marker}</th>'
-        )
-
-    summary_lines = [
+    type_breakdown = escape(" | ".join(f"{k}: {v}" for k, v in sorted(type_counts.items(), key=lambda x: -x[1])[:8]))
+    summary = "".join(f"<p>{escape(line)}</p>" for line in [
         f"Queue size: {total} PRs",
         f"Defect-proxy rate: {actual_defect_rate*100:.1f}%",
         f"Avg batch (lane) size: {avg_batch:.0f}",
         f"PRs/release: {prs_per_release}",
         f"Current merge success: {merge_batch_success(actual_defect_rate, avg_batch)*100:.1f}%",
-    ]
-
-    import html as _html
-    type_breakdown = _html.escape(" | ".join(f"{k}: {v}" for k, v in sorted(type_counts.items(), key=lambda x: -x[1])[:8]))
-
-    html = f"""<!DOCTYPE html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Merge Queue Risk Heatmap</title>
-<style>
-  body {{ font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-         background: #0d1117; color: #c9d1d9; max-width: 1100px; margin: 40px auto; padding: 0 20px; }}
-  h1 {{ color: #58a6ff; border-bottom: 1px solid #30363d; padding-bottom: 8px; }}
-  h2 {{ color: #79c0ff; margin-top: 28px; }}
-  table {{ border-collapse: collapse; margin: 16px 0; }}
-  .summary {{ background: #161b22; border: 1px solid #30363d; border-radius: 6px;
-              padding: 16px; margin: 16px 0; }}
-  .summary p {{ margin: 4px 0; }}
-  .legend {{ display: flex; gap: 16px; margin: 12px 0; flex-wrap: wrap; }}
-  .legend-item {{ display: flex; align-items: center; gap: 6px; }}
-  .legend-box {{ width: 20px; height: 20px; border-radius: 3px; }}
-  .current-marker {{ border: 3px solid #0969da; display: inline-block; width: 16px; height: 16px; border-radius: 3px; }}
-  .type-bar {{ display: flex; height: 28px; border-radius: 4px; overflow: hidden; margin: 8px 0; }}
-  .type-bar div {{ display: flex; align-items: center; justify-content: center;
-                   font-size: 11px; color: #fff; white-space: nowrap; overflow: hidden; }}
-</style>
-</head>
-<body>
-<h1>Merge Queue Risk Heatmap</h1>
-
-<div class="summary">
-  {"<br>".join(f"<p>{line}</p>" for line in summary_lines)}
-  <p style="font-size:12px;color:#8b949e;margin-top:8px">Type breakdown: {type_breakdown}</p>
-</div>
-
-<div class="legend">
-  <div class="legend-item"><div class="legend-box" style="background:#2ea043"></div> &ge;90% success</div>
-  <div class="legend-item"><div class="legend-box" style="background:#d4a017"></div> 70–89%</div>
-  <div class="legend-item"><div class="legend-box" style="background:#e3822a"></div> 50–69%</div>
-  <div class="legend-item"><div class="legend-box" style="background:#cf222e"></div> &lt;50%</div>
-  <div class="legend-item"><div class="current-marker"></div> Your position</div>
-</div>
-
-<h2>Batch Success Rate: Defect Rate × Batch Size</h2>
-<p style="font-size:13px;color:#8b949e"><strong>Rows</strong> = defect rate: % of PRs that are bug/security fixes (e.g., 5% means 5 out of 100 PRs are buggy).<br>
-<strong>Columns</strong> = batch size: how many PRs are released together in one deploy.<br>
-<strong>Cells</strong> = probability that ALL PRs in the batch are defect-free. Formula: (1 − defect_rate)<sup>batch_size</sup></p>
-
-<table>
-  <thead>
-    <tr>
-      <th style="padding:6px;background:#161b22;color:#8b949e" title="% of PRs in queue that are bug/security fixes">Defect Rate ↓ \\ Batch →</th>
-      {header_cells}
-    </tr>
-  </thead>
-  <tbody>
-    {"".join(rows_html)}
-  </tbody>
-</table>
-
-<h2>Reading the Heatmap</h2>
-<ul style="line-height:1.8">
-  <li><strong>Defect rate (rows)</strong> — % of PRs in the queue that are bug-fix or security PRs. E.g., 5.0% means 5 out of 100 PRs are buggy. This is a proxy for the probability that any given PR introduces a defect.</li>
-  <li><strong>Batch size (columns)</strong> — how many PRs are released together in one deploy/release train. E.g., "10" means 10 PRs ship at once. Smaller batches = lower risk per deploy.</li>
-  <li><strong>Cell value</strong> — probability that ALL PRs in the batch are defect-free. E.g., "82%" means 82% chance the entire batch is clean (18% chance at least one PR is buggy).</li>
-  <li><strong>Green cells (&ge;90%)</strong> — safe zone. Small batches or low defect rates.</li>
-  <li><strong>Yellow cells (70–89%)</strong> — caution. 10–30% chance of a bad batch.</li>
-  <li><strong>Orange cells (50–69%)</strong> — danger. Coin-flip whether your batch is clean.</li>
-  <li><strong>Red cells (&lt;50%)</strong> — calamity zone. More likely to fail than succeed.</li>
-  <li><strong>Blue border (★)</strong> — your current position. <strong>◄</strong> marks your defect rate row, <strong>▼</strong> marks your batch size column.</li>
-</ul>
-
-<p style="font-size:12px;color:#484f58;margin-top:32px">
-  Generated from merge queue analysis. Model: Joe Magerramov's deployment risk model.
-</p>
-</body>
-</html>"""
+    ]) + f'<p class="muted">Type breakdown: {type_breakdown}</p>'
+    legend = ('<div class="legend"><span><i class="cell-ok"></i>&ge;90% success</span><span><i class="cell-warn"></i>70–89%</span>'
+              '<span><i class="cell-danger"></i>50–69%</span><span><i class="cell-bad"></i>&lt;50%</span>'
+              '<span><i class="cell-here"></i>Your position</span></div>')
+    reading = (
+        "<ul><li><strong>Defect rate (rows)</strong> — % of PRs in the queue that are bug-fix or security PRs. 5.0% means 5 out of 100 PRs are buggy; a proxy for the chance that any PR introduces a defect.</li>"
+        "<li><strong>Batch size (columns)</strong> — how many PRs are released together in one deploy. Smaller batches = lower risk per deploy.</li>"
+        "<li><strong>Cell value</strong> — probability that ALL PRs in the batch are defect-free. 82% means an 18% chance at least one PR is buggy.</li>"
+        "<li><strong>Green (&ge;90%)</strong> safe zone. <strong>Yellow (70–89%)</strong> caution: 10–30% chance of a bad batch. <strong>Orange (50–69%)</strong> danger: a coin flip. <strong>Red (&lt;50%)</strong> more likely to fail than succeed.</li>"
+        "<li><strong>Outlined cell (★)</strong> — your current position; <strong>◄</strong> marks your defect-rate row, <strong>▼</strong> your batch-size column.</li></ul>")
+    html = theme.page("Merge Queue Risk Heatmap", "".join([
+        ui.card("Summary", summary), legend,
+        ui.card("Batch success rate: defect rate × batch size",
+                '<p class="muted"><strong>Rows</strong> = defect rate. <strong>Columns</strong> = batch size. <strong>Cells</strong> = probability that every PR in the batch is defect-free: (1 − defect_rate)<sup>batch_size</sup>.</p>' + grid),
+        ui.card("Reading the heatmap", reading),
+        '<p class="muted">Generated from merge queue analysis. Model: Joe Magerramov\'s deployment risk model.</p>',
+    ]))
 
     if write_report(reports_dir / "risk_heatmap.html", html):
         print("[mq-report] reports/risk_heatmap.html written", flush=True)

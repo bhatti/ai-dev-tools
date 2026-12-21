@@ -40,9 +40,9 @@ from scripts.common.report_utils import write_report
 
 
 def _parse_slack_flags(message: str) -> dict:
-    """Parse --repo and --target-branch from SLACK_MESSAGE."""
+    """Parse --repo (or a bare repo URL), --target-branch and --label from SLACK_MESSAGE."""
     flags: dict = {}
-    m = re.search(r"--repo\s+(\S+)", message, re.IGNORECASE)
+    m = re.search(r"--repo\s+(\S+)", message, re.IGNORECASE) or re.search(r"(?<!\S)(https?://\S+)", message)
     if m:
         flags["repo"] = m.group(1)
     m = re.search(r"--target-branch\s+(\S+)", message, re.IGNORECASE)

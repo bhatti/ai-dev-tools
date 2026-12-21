@@ -817,3 +817,9 @@ def test_pr_queue_report_ends_with_the_shared_dashboard_and_has_no_title_column(
     md = _pr_queue_to_markdown(_PR_DATA_SAMPLE, "PR Queue")
     assert "### Metrics Dashboard" in md and "| Defect Rate (proxy) |" in md and "| Change Failure Rate | n/a |" in md
     assert "| Title |" not in md
+
+
+def test_pr_blocks_state_the_scope():
+    from scripts.standup.slack_client import build_pr_blocks
+    blocks = build_pr_blocks("Q", {"prs": [], "scope": {"me": "Ann Lee"}})
+    assert any("Scope: Ann Lee only (--me)" in str(b) for b in blocks)

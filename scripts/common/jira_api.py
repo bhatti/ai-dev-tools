@@ -221,8 +221,8 @@ def resolve_current_user_team(config: dict) -> str | None:
     return _team_of_recent_assignee(config, "currentUser()", (config.get("JIRA_EMAIL") or "").lower())
 
 
-def resolve_user_team(config: dict, user_email: str) -> str | None:
-    """Default team of the person with this e-mail address (e.g. the Slack user who ran a command), or None.
+def resolve_user(config: dict, user_email: str) -> dict | None:
+    """The Jira person with this e-mail address (e.g. the Slack user who ran a command): ``{account_id, display_name}``, or None.
 
     The account is found with the user search; an address Jira hides is accepted only when the search returns exactly one
     candidate, never a guess among several.
@@ -240,7 +240,26 @@ def resolve_user_team(config: dict, user_email: str) -> str | None:
     chosen = exact[0] if exact else (users[0] if len(users) == 1 else None)
     if not chosen or not chosen.get("accountId"):
         return None
-    account = str(chosen["accountId"]).replace("\\", "\\\\").replace('"', '\\"')
+    return {"account_id": str(chosen["accountId"]), "display_name": chosen.get("displayName", "")}
+
+
+def current_user(config: dict) -> dict | None:
+    """The account the Jira credentials belong to: ``{account_id, display_name}``, or None when Jira does not answer."""
+    try:
+        resp = requests.get(f"{_base(config)}/rest/api/3/myself", headers=_auth_headers(config), timeout=15)
+        me = resp.json() if resp.ok else {}
+    except Exception as e:
+        print(f"[jira-api] current user lookup error: {e}", file=sys.stderr)
+        return None
+    return {"account_id": str(me["accountId"]), "display_name": me.get("displayName", "")} if me.get("accountId") else None
+
+
+def resolve_user_team(config: dict, user_email: str) -> str | None:
+    """Default team of the person with this e-mail address (e.g. the Slack user who ran a command), or None."""
+    user = resolve_user(config, user_email)
+    if not user:
+        return None
+    account = user["account_id"].replace("\\", "\\\\").replace('"', '\\"')
     return _team_of_recent_assignee(config, f'"{account}"', f"acct:{account}")
 
 

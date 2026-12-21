@@ -24,7 +24,7 @@ def jira_point_fields(config: dict) -> list[tuple[str, str]] | None:
 
 def jira_fields(point_fields: list[tuple[str, str]] | None) -> str:
     """Extra Jira field ids to request, comma-prefixed."""
-    return "".join(f",{fid}" for fid, _ in (point_fields or [])) + ",issuetype"
+    return "".join(f",{fid}" for fid, _ in (point_fields or [])) + ",issuetype,duedate"
 
 
 def jira_lane_and_points(fields: dict, point_fields: list[tuple[str, str]] | None, overrides: dict | None = None) -> dict:

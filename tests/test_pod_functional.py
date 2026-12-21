@@ -197,6 +197,18 @@ _SCRIPTS_TO_COPY = [
     "scripts/contract/_shared.py",
     "scripts/contract/record.py",
     "scripts/contract/fuzz.py",
+    # Dashboard kit, progress signals and --me scoping (standup/prs reports)
+    "scripts/common/scope.py",
+    "scripts/common/dashboard/__init__.py",
+    "scripts/common/dashboard/theme.py",
+    "scripts/common/dashboard/components.py",
+    "scripts/common/progress/__init__.py",
+    "scripts/common/progress/stages.py",
+    "scripts/common/progress/insights.py",
+    "scripts/common/progress/deadlines.py",
+    "scripts/common/progress/activity.py",
+    "scripts/common/progress/events.py",
+    "scripts/standup/points.py",
     "requirements.txt",
 ]
 
@@ -3337,7 +3349,7 @@ def test_30_adhoc_pr_queue_report(base_env: dict[str, str]) -> TestResult:
             f"if not os.path.exists(md): issues.append('reports/report.md missing')\n"
             f"else:\n"
             f"    content = open(md).read()\n"
-            f"    if 'Fix bug' not in content: issues.append('PR title not in report.md')\n"
+            f"    if 'TEST-1' not in content or '[#42]' not in content: issues.append('PR row (Jira key, PR link) not in report.md')\n"
             f"    if '| CI |' not in content: issues.append('table header missing in report.md')\n"
             f"    print(f'::add-task-context REPORT_MD_BYTES::{{os.path.getsize(md)}}')\n"
             f"html = os.path.join(ws, 'reports', 'report.html')\n"

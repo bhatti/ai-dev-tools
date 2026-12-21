@@ -27,6 +27,7 @@ import requests
 from scripts.common.claude_runner import run_claude, SYSTEM_PROMPTS, ensure_ygs_skills, export_aliased_env, _KNOWN_SKILLS
 from scripts.common.atlassian_cli import write_cli_configs
 from scripts.common.config import get_workspace_dir, load_config, validate_claude_config
+from scripts.common import scope
 from scripts.common.models import ModelError, resolve_run_model
 from scripts.common.pr_classify import build_category_breakdown, build_metrics_dashboard, build_stale_pr_table, build_work_type_distribution
 from scripts.common.pr_metrics import QUEUE_COLUMNS, build_pr_table
@@ -180,6 +181,8 @@ def _pr_queue_to_markdown(pr_data: dict, title: str) -> str:
 
     prs: list[dict] = pr_data.get("prs", [])
     lines = [f"# {title}", ""]
+    if scope_line := scope.describe(pr_data):
+        lines += [f"_{scope_line}_", ""]
 
     if not prs:
         lines.append("_No open PRs found._")

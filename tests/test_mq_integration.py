@@ -194,31 +194,30 @@ def test_bb_group_by_scope_segregates_by_target_branch() -> None:
         lanes = lane_data.get("lanes", [])
         assert lanes, "No lanes produced"
 
-        # All lane_ids must be in format "{target_branch}/{scope}".
-        # target_branch itself may contain "/" (e.g. "branches/AI-5005-BYOA-RBAC"),
-        # so extract the branch prefix via rsplit("/", 1) — everything before the last "/".
+        # Two lane shapes (group_by_scope): canonical "<target_branch>/<risk_tier>" (the branch itself may contain "/",
+        # so the tier is the part after the LAST "/") and "stacked/<feature_branch>" for PRs whose target is a feature branch.
+        def expected_target(lane_id: str) -> str:
+            if lane_id.startswith("stacked/"):
+                return lane_id[len("stacked/"):]
+            branch, _tier = lane_id.rsplit("/", 1)
+            return branch
+
         for lane in lanes:
             lane_id = lane["lane_id"]
-            assert "/" in lane_id, (
-                f"lane_id {lane_id!r} missing target_branch prefix — expected format: '<branch>/<scope>'"
-            )
-            branch_part, _ = lane_id.rsplit("/", 1)
-            assert branch_part, f"Empty branch part in lane_id {lane_id!r}"
+            assert "/" in lane_id, f"lane_id {lane_id!r} is neither '<branch>/<tier>' nor 'stacked/<branch>'"
+            assert expected_target(lane_id), f"Empty target branch in lane_id {lane_id!r}"
             print(f"  lane {lane_id!r}: {lane['pr_count']} PRs")
 
-        # Verify no cross-branch mixing: every PR in a lane must target the same branch
-        # as the lane_id's prefix (everything before the last "/" = scope).
+        # No cross-branch mixing: every PR in a lane targets the lane's branch.
         for lane in lanes:
-            lane_id = lane["lane_id"]
-            expected_target, _ = lane_id.rsplit("/", 1)
+            target = expected_target(lane["lane_id"])
             for pr in lane.get("prs", []):
                 tb = pr.get("target_branch", "") or "unknown"
-                assert tb == expected_target, (
-                    f"Lane {lane_id!r}: PR #{pr.get('pr_number')} targets {tb!r} "
-                    f"but lane prefix is {expected_target!r}"
+                assert tb == target, (
+                    f"Lane {lane['lane_id']!r}: PR #{pr.get('pr_number')} targets {tb!r} but the lane's branch is {target!r}"
                 )
 
-        all_target_branches = sorted({l["lane_id"].rsplit("/", 1)[0] for l in lanes})
+        all_target_branches = sorted({expected_target(l["lane_id"]) for l in lanes})
         print(f"\n[integ] {len(lanes)} lanes across target branches: {all_target_branches} ✓")
 
 

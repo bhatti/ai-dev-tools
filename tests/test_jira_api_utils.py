@@ -303,3 +303,40 @@ class TestResolveUserTeam:
         with patch("scripts.common.jira_api.requests") as req:
             assert resolve_user_team(FAKE_CONFIG, "") is None
         req.get.assert_not_called()
+
+
+class TestResolveUser:
+    """The person behind an e-mail: the account id and display name that issues and PRs are matched on."""
+
+    def _get(self, users):
+        return lambda url, *a, **k: _make_response(users)
+
+    def test_exact_email_wins_over_other_candidates(self):
+        from scripts.common.jira_api import resolve_user
+        users = [{"accountId": "a2", "displayName": "Other", "emailAddress": "other@example.com"},
+                 {"accountId": "a1", "displayName": "Dev One", "emailAddress": "dev@example.com"}]
+        with patch("scripts.common.jira_api.requests") as req:
+            req.get.side_effect = self._get(users)
+            assert resolve_user(FAKE_CONFIG, "Dev@Example.com") == {"account_id": "a1", "display_name": "Dev One"}
+
+    def test_single_hidden_email_candidate_is_accepted_two_are_not(self):
+        from scripts.common.jira_api import resolve_user
+        with patch("scripts.common.jira_api.requests") as req:
+            req.get.side_effect = self._get([{"accountId": "a", "displayName": "A"}])
+            assert resolve_user(FAKE_CONFIG, "x@example.com") == {"account_id": "a", "display_name": "A"}
+            req.get.side_effect = self._get([{"accountId": "a"}, {"accountId": "b"}])
+            assert resolve_user(FAKE_CONFIG, "x@example.com") is None
+
+    def test_blank_email_and_lookup_failure_are_none(self):
+        from scripts.common.jira_api import resolve_user
+        assert resolve_user(FAKE_CONFIG, "  ") is None
+        with patch("scripts.common.jira_api.requests") as req:
+            req.get.side_effect = RuntimeError("down")
+            assert resolve_user(FAKE_CONFIG, "x@example.com") is None
+
+    def test_current_user_is_the_credentials_account(self):
+        from scripts.common.jira_api import current_user
+        with patch("scripts.common.jira_api.requests") as req:
+            req.get.return_value = _make_response({"accountId": "me", "displayName": "Me Myself"})
+            assert current_user(FAKE_CONFIG) == {"account_id": "me", "display_name": "Me Myself"}
+            assert req.get.call_args.args[0].endswith("/rest/api/3/myself")

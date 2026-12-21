@@ -29,7 +29,7 @@ from datetime import date
 from scripts.common.config import load_config, get_workspace_dir
 from scripts.common.report_utils import write_report
 from scripts.common.slack_format import format_for_slack, strip_section_heading
-from scripts.common import sprint_load
+from scripts.common import scope, sprint_load
 from scripts.standup import points
 from scripts.standup.slack_client import post_report
 
@@ -104,10 +104,13 @@ def main() -> None:
 
     # Board status block for MD (mirrors HTML top section)
     board_md = ""
+    scope_line = ""
     signals_path = workspace_dir / "signals.json"
     if signals_path.exists():
         try:
-            board_md = _board_status_md(json.loads(signals_path.read_text()))
+            signals = json.loads(signals_path.read_text())
+            board_md = _board_status_md(signals)
+            scope_line = scope.describe(signals)
         except Exception:
             pass
 
@@ -133,6 +136,8 @@ def main() -> None:
     full_message = brief
     if risk_report:
         full_message = brief + "\n\n---\n\n" + risk_report
+    if scope_line:
+        full_message = f"_{scope_line}_\n\n{full_message}"
     slack_text = format_for_slack(full_message)
     (reports_dir / "slack_message.txt").write_text(slack_text)
     thread_ts = config.get("SLACK_THREAD_TS") or None

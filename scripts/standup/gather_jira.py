@@ -26,13 +26,15 @@ from __future__ import annotations
 import json
 import sys
 from base64 import b64encode
-from datetime import datetime, timezone, timedelta
+from datetime import date, datetime, timezone, timedelta
 from urllib.parse import urlparse, urlunparse
 
 import requests
 
 from scripts.common.pr_metrics import STANDUP_COLUMNS, enrich_with_signals
 from scripts.common.config import load_config, get_workspace_dir
+from scripts.common import scope
+from scripts.common.progress import events as progress_events
 from scripts.common import sprint_load
 from scripts.standup import points
 from scripts.standup.slack_client import get_standup_messages
@@ -445,6 +447,7 @@ def _normalise_issue(raw: dict, stale_cutoff: datetime, config: dict, lookback_h
         "priority": fields.get("priority", {}).get("name", ""),
         "recent_comments": recent_comments,
         "url": f"{_jira_base(config)}/browse/{key}",
+        "due_date": fields.get("duedate"),
         "board_id": raw.get("_board_id"),   # None when not board-scoped
         **points.jira_lane_and_points(fields, point_fields, lane_overrides),
     }
@@ -607,6 +610,7 @@ def main() -> None:
         "issues": issues,
         "points_known": points.points_known(issues),
         "open_prs": open_prs,
+        "insights": progress_events.gather(config, "jira", date.today()),
         "slack_messages": slack_messages,
         "config_summary": {
             "jira_project": config.get("JIRA_PROJECT", ""),
@@ -618,6 +622,8 @@ def main() -> None:
         },
     }
 
+    signals = scope.apply(config, signals)   # --me narrows to the requester; counts below follow the narrowed data
+    issues, open_prs, team_members = signals["issues"], signals["open_prs"], signals["team_members"]
     (workspace_dir / "signals.json").write_text(json.dumps(signals, indent=2))
     (workspace_dir / "gather_result.json").write_text(json.dumps({
         "status": "DONE",

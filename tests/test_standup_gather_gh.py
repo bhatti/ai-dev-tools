@@ -18,6 +18,12 @@ from scripts.standup.gather_gh import (
 # Fixtures
 # ---------------------------------------------------------------------------
 
+@pytest.fixture(autouse=True)
+def _no_live_insights(monkeypatch):
+    """The weekly-insights fetch talks to the trackers; these tests exercise gathering, not that fetch (covered in test_progress_events)."""
+    monkeypatch.setattr("scripts.standup.gather_gh.progress_events.gather", lambda *a, **k: {})
+
+
 @pytest.fixture
 def gh_config(tmp_workspace):
     return {

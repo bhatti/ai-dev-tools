@@ -23,10 +23,12 @@ from __future__ import annotations
 import json
 import subprocess
 import sys
-from datetime import datetime, timezone, timedelta
+from datetime import date, datetime, timezone, timedelta
 
 from scripts.common.pr_metrics import STANDUP_COLUMNS, enrich_with_signals
 from scripts.common.config import load_config, get_workspace_dir
+from scripts.common import scope
+from scripts.common.progress import events as progress_events
 from scripts.common.shell import run_cmd as _run
 from scripts.common import sprint_load
 from scripts.standup import points
@@ -252,6 +254,7 @@ def _normalise_issue(raw: dict, stale_cutoff: datetime, lookback_cutoff: datetim
         "is_stale": is_stale,
         "is_blocked": is_blocked,
         "labels": label_names,
+        "due_date": (raw.get("milestone") or {}).get("dueOn"),
         "recent_comments": recent_comments,
         "url": raw.get("url", ""),
         **points.github_lane_and_points(label_names, closed, lane_overrides),
@@ -323,6 +326,7 @@ def main() -> None:
         "points_known": points.points_known(issues + closed_issues),
         "done_issues": closed_issues,
         "open_prs": open_prs,
+        "insights": progress_events.gather(config, "github", date.today()),
         "slack_messages": slack_messages,
         "config_summary": {
             "gh_org": config["GH_ORG"],
@@ -334,6 +338,8 @@ def main() -> None:
         },
     }
 
+    signals = scope.apply(config, signals)   # --me narrows to the requester; counts below follow the narrowed data
+    issues, open_prs, team_members = signals["issues"], signals["open_prs"], signals["team_members"]
     (workspace_dir / "signals.json").write_text(json.dumps(signals, indent=2))
     (workspace_dir / "gather_result.json").write_text(json.dumps({
         "status": "DONE",

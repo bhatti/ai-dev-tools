@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import re
 
+from scripts.common.dashboard import theme
+from scripts.common.dashboard.components import safe_url as _safe_url
 from scripts.common.slack_emoji import convert_slack_emoji
 
 _STATUS_EMOJI = {
@@ -93,17 +95,6 @@ def _annotate_emoji(html: str) -> str:
 
 def _escape_html(text: str) -> str:
     return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
-
-
-_SAFE_URL = re.compile(r"^(?:https?://|/|\./|\.\./|#|[\w.-]+(?:/|$))", re.I)
-
-
-def _safe_url(url: str) -> str | None:
-    """Attribute-safe URL, or None when the scheme is not http(s)/relative (javascript:, data:, ...)."""
-    url = url.strip()
-    if not _SAFE_URL.match(url) or re.match(r"^[a-z][a-z0-9+.-]*:", url, re.I) and not re.match(r"^https?:", url, re.I):
-        return None
-    return url.replace('"', "%22").replace("'", "%27").replace(" ", "%20")
 
 
 _TITLE_MARK = re.compile(r"\x01(\d+)\x01$")
@@ -317,61 +308,7 @@ def render_simple_html(title: str, md_text: str) -> str:
         output.append("</code></pre>")
 
     body = _annotate_emoji("\n".join(output))
-    escaped_title = _escape_html(title)
-    return f"""<!DOCTYPE html>
-<html lang="en">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>{escaped_title}</title>
-  <style>
-    *, *::before, *::after {{ box-sizing: border-box; }}
-    body {{
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
-      font-size: .9rem; line-height: 1.6; color: #212529;
-      max-width: 1100px; margin: 0 auto; padding: 2rem 1.5rem;
-    }}
-    h1 {{ font-size: 1.75rem; border-bottom: 2px solid #dee2e6; padding-bottom: .5rem; margin: 0 0 1rem; }}
-    h2 {{ font-size: 1.4rem; border-bottom: 1px solid #dee2e6; padding-bottom: .3rem; margin: 1.75rem 0 .75rem; }}
-    h3 {{ font-size: 1.15rem; margin: 1.4rem 0 .5rem; }}
-    h4, h5, h6 {{ margin: 1rem 0 .4rem; }}
-    p {{ margin: .4rem 0 .75rem; }}
-    a {{ color: #0d6efd; text-decoration: none; }}
-    a:hover {{ text-decoration: underline; }}
-    code {{
-      background: #f0f2f5; padding: .15rem .35rem;
-      border-radius: .25rem; font-size: .85em;
-      font-family: "SFMono-Regular", Consolas, "Liberation Mono", Menlo, monospace;
-    }}
-    pre {{
-      background: #f8f9fa; padding: .85rem 1rem;
-      border-radius: .4rem; overflow-x: auto;
-      border: 1px solid #e9ecef;
-    }}
-    pre code {{ background: none; padding: 0; font-size: .82rem; }}
-    ul, ol {{ padding-left: 1.5rem; margin-bottom: .75rem; }}
-    li {{ margin-bottom: .2rem; }}
-    hr {{ border: 0; border-top: 1px solid #dee2e6; margin: 1.25rem 0; }}
-    strong {{ font-weight: 600; }}
-    img {{ max-width: 100%; height: auto; border-radius: .375rem; margin: .5rem 0; }}
-    table {{ width: 100%; border-collapse: collapse; margin: .75rem 0 1.25rem; font-size: .875rem; }}
-    th {{
-      background: #f8f9fa; font-weight: 600;
-      border: 1px solid #dee2e6; padding: .45rem .75rem;
-      text-align: left; white-space: nowrap;
-    }}
-    td {{ border: 1px solid #dee2e6; padding: .4rem .75rem; vertical-align: top; overflow-wrap: anywhere; word-break: break-word; }}
-    tbody tr:nth-child(odd) {{ background: #f8f9fa; }}
-    tbody tr:hover {{ background: #dbe9ff; }}
-    .risk-high {{ border-left: 4px solid #dc3545; padding-left: .75rem; margin-bottom: .75rem; }}
-    .risk-med  {{ border-left: 4px solid #ffc107; padding-left: .75rem; margin-bottom: .75rem; }}
-    .risk-low  {{ border-left: 4px solid #0dcaf0; padding-left: .75rem; margin-bottom: .75rem; }}
-  </style>
-</head>
-<body>
-{body}
-</body>
-</html>"""
+    return theme.document(title, body)
 
 
 def build_implement_slack_text(issue_id: str, result: dict) -> str:
