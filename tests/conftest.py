@@ -21,6 +21,18 @@ def _isolated_environ():
     os.environ.update(saved)
 
 
+@pytest.fixture(scope="session", autouse=True)
+def _hermetic_workspace(tmp_path_factory):
+    """Scripts write reports and raw API dumps under $WORKSPACE_DIR (default ./reports): real PR data must not land in the repo.
+
+    Session scope, so it also covers module-scoped fixtures (the live-API tests build their data in one), which pytest creates
+    before any function-scoped fixture such as ``_hermetic_home`` runs. Tests that need their own workspace still override it.
+    """
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setenv("WORKSPACE_DIR", str(tmp_path_factory.mktemp("workspace")))
+        yield
+
+
 @pytest.fixture(autouse=True)
 def _hermetic_home(tmp_path_factory, monkeypatch):
     """No test may read or write the developer's real ~/.claude (settings, hooks, skills) or clone skills over the network.
@@ -35,8 +47,6 @@ def _hermetic_home(tmp_path_factory, monkeypatch):
     monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
     monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
     monkeypatch.setenv("GIT_TERMINAL_PROMPT", "0")
-    # Scripts write reports and raw API dumps under $WORKSPACE_DIR (default ./reports): real PR data must not land in the repo.
-    monkeypatch.setenv("WORKSPACE_DIR", str(tmp_path_factory.mktemp("workspace")))
     from scripts.common import claude_runner
     monkeypatch.setattr(claude_runner, "_YGS_INSTALLED", True)
 
