@@ -170,7 +170,7 @@ cd ~/workplace/ai-dev-tools
 # Set the branch that implement workflows fork from
 python -m scripts.slack.deploy_workflows \
   --server "$FORMICARY_URL" \
-  --set-config BASE_BRANCH stage
+  --set-config BASE_BRANCH release/4.20
 
 # Change the AI model without rebuilding: edit scripts/common/models.json and push to main
 # (pods with AI_DEV_TOOLS_DEBUG=1 pull it on start); verify with
@@ -504,12 +504,12 @@ export FORMICARY_TOKEN="<token>"
 cd ~/workplace/ai-dev-tools
 python -m scripts.slack.deploy_workflows \
   --server "$FORMICARY_URL" \
-  --set-config BASE_BRANCH stage
+  --set-config BASE_BRANCH release/4.20
 
 # Multiple at once (repeatable):
 python -m scripts.slack.deploy_workflows \
   --server "$FORMICARY_URL" \
-  --set-config BASE_BRANCH stage \
+  --set-config BASE_BRANCH release/4.20 \
   --set-config UserTag alice
 ```
 
@@ -542,7 +542,7 @@ python -m scripts.slack.deploy_workflows \
 | Bot in Slack doesn't respond | Run `/invite @your-bot-name` in the channel — bot must be invited |
 | `@bot qjira ...` not found | `qjira` was removed — use `jira-query`: `@bot jira-query <term>` |
 | Jobs don't route to my ant | Check `UserTag` org config matches your ant's `user=` label. Run `kubectl logs deployment/ai-slack-router \| grep UserTag` |
-| Branch from wrong base | Set `BASE_BRANCH`: `python -m scripts.slack.deploy_workflows --set-config BASE_BRANCH stage` |
+| Branch from wrong base | Set `BASE_BRANCH`: `python -m scripts.slack.deploy_workflows --set-config BASE_BRANCH release/4.20` |
 | Port-forward drops on EC2 | Use `nohup` or a systemd service; or configure a proper NodePort/LoadBalancer |
 | TLS: `x509: certificate` errors | Self-signed cert with nip.io — deploy scripts auto-add `-k`; browser: accept the warning on first visit |
 | OAuth keeps redirecting to dashboard | Cert SAN must include `<ip>.nip.io`; iptables DNAT must exclude pod CIDR (`! -s 10.42.0.0/16`) |

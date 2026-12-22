@@ -495,6 +495,8 @@ CLAUDE_ENV_VARS = {
     "JIRA_PROJECT", "JIRA_STORY_POINT_FIELDS", "GH_PROJECT_NUMBER", "SPRINT_LANES",
     "BITBUCKET_WORKSPACE", "BITBUCKET_REPO", "BITBUCKET_TOKEN", "BITBUCKET_USERNAME", "BITBUCKET_APP_PASSWORD",
     "DEFAULT_TRACKER",
+    # Default branch: skills read it instead of hardcoding one
+    "BB_REPO_BRANCH", "GH_REPO_BRANCH",
     # Slack — needed by skills that read standup channel signals
     "SLACK_BOT_TOKEN", "SLACK_CHANNEL",
     # Project context

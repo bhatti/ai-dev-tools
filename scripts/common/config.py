@@ -110,7 +110,7 @@ _ALIASES: list[tuple[str, str]] = [
     ("GitBranch",                   "GIT_BRANCH"),
     ("AiModel",                     "AI_MODEL_OVERRIDE"),
     # Codebase audit config
-    # BitbucketRepoBranch/BB_REPO_BRANCH: Bitbucket default branch (e.g. dev, master).
+    # BitbucketRepoBranch/BB_REPO_BRANCH: Bitbucket default branch (default main).
     # GitHubRepoBranch/GH_REPO_BRANCH: GitHub default branch (defaults to main).
     # Formicary: org config "BitbucketRepoBranch" / "GitHubRepoBranch" override job_variable
     # defaults at runtime — no code change needed to switch branches per environment.

@@ -258,7 +258,7 @@ class TestResolveRepo:
         flags = SkillFlags(repo="https://bitbucket.org/ws/repo.git")
         url, branch = resolve_repo(flags, {}, "jira")
         assert url == "https://bitbucket.org/ws/repo.git"
-        assert branch == "dev"
+        assert branch == "main"
 
     def test_bare_name_github(self):
         flags = SkillFlags(repo="todo-sample")
@@ -272,7 +272,7 @@ class TestResolveRepo:
         config = {"BITBUCKET_WORKSPACE": "myapp"}
         url, branch = resolve_repo(flags, config, "jira")
         assert url == "https://bitbucket.org/myapp/myapp.git"
-        assert branch == "dev"
+        assert branch == "main"
 
     def test_org_slash_name_github(self):
         flags = SkillFlags(repo="myorg/myrepo")
@@ -296,7 +296,7 @@ class TestResolveRepo:
         config = {"BITBUCKET_WORKSPACE": "myapp", "BITBUCKET_REPO": "myapp"}
         url, branch = resolve_repo(flags, config, "jira")
         assert url == "https://bitbucket.org/myapp/myapp.git"
-        assert branch == "dev"
+        assert branch == "main"
 
     def test_no_repo_no_config_returns_none(self):
         flags = SkillFlags()

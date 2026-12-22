@@ -124,7 +124,7 @@ from scripts.analyze import change_impact as ci, changelog_report as cr
 cfg = load_config()
 cfg["DEFAULT_TRACKER"] = "jira"
 repo = Path("/tmp/audited")
-ok, branch = clone_for_audit(resolve_repo_url(cfg), cfg.get("BB_REPO_BRANCH") or "dev", repo, depth=50)
+ok, branch = clone_for_audit(resolve_repo_url(cfg), cfg.get("BB_REPO_BRANCH") or "main", repo, depth=50)
 assert ok, "clone failed"
 prs = fetch_prs(cfg, 60)
 rules = codeowners.load(str(repo))

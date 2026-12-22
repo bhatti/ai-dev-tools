@@ -262,7 +262,7 @@ def resolve_repo(flags: SkillFlags, config: dict, tracker: str) -> tuple[str | N
       1. --branch flag
       2. GIT_BRANCH env var
       3. Org config branch (GitHubRepoBranch or BitbucketRepoBranch)
-      4. Default: "main" for github, "dev" for jira/bitbucket
+      4. Default: "main" for github, "main" for jira/bitbucket (both from BB_REPO_BRANCH / GH_REPO_BRANCH)
     """
     clone_url = _resolve_clone_url(flags, config, tracker)
     branch = _resolve_branch(flags, config, tracker)
@@ -331,7 +331,7 @@ def _resolve_branch(flags: SkillFlags, config: dict, tracker: str) -> str:
 
     if tracker == "github":
         return config.get("GH_REPO_BRANCH", "main").strip() or "main"
-    return config.get("BB_REPO_BRANCH", "dev").strip() or "dev"
+    return config.get("BB_REPO_BRANCH", "main").strip() or "main"
 
 
 _GITHUB_REPO = re.compile(r"github\.com[/:]([^/\s]+)/([^/\s]+?)(?:\.git)?(?:/\S*)?$", re.I)

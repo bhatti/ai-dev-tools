@@ -492,7 +492,7 @@ Run **any** YGS skill against **any** repo with full flag parsing, smart default
 ### Via Slack
 
 ```
-@bot skill ygs-analyze myapp --branch dev -- focus on test coverage
+@bot skill ygs-analyze myapp --branch release/4.20 -- focus on test coverage
 @bot skill ygs-review-pr myapp 4444
 @bot skill ygs-review-pr myapp 4444 --branch release
 @bot skill ygs-security-review --repo https://github.com/org/repo --branch release-2.0
@@ -545,7 +545,7 @@ curl -sk -X POST "${FORMICARY_URL}/api/jobs/requests" \
 | Positional: `<repo>` | First non-numeric word after skill name → repo (same as `--repo`) | Org config default |
 | Positional: `<number>` | First numeric word → identifier (PR number, issue ID) passed to skill | None |
 | `--repo <url\|name>` | Explicit repo (full URL, `org/repo`, or bare name expanded via org config) | Org config default |
-| `--branch <name>` | Branch to check out | `main` (GitHub) / `dev` (Bitbucket) |
+| `--branch <name>` | Branch to check out | `GH_REPO_BRANCH` (GitHub) / `BB_REPO_BRANCH` (Bitbucket), both default `main` |
 | `--tracker github\|jira` | Override tracker auto-detection | Auto-detected from URL or `DEFAULT_TRACKER` |
 | `--model <alias\|id>` | Model override: any alias in `scripts/common/models.json` (`sonnet`, `opus`, `haiku`, `high`, `low`, `default`, ...) or a full model id | `models.json` default |
 | `--service <image:tag>` | Service sidecar image (requires API submission with `ServiceImage` param) | None |
