@@ -186,7 +186,7 @@ def write_bedrock_settings(settings_path: Path) -> None:
     settings.setdefault("apiKeyHelper", "echo '-'")
     settings.setdefault("skipWorkflowUsageWarning", True)
     settings.setdefault("model", "sonnet")  # the CLI maps the alias through the env below
-    settings.setdefault("permissions", {"allow": ["Bash(*)", "Read(*)", "Write(*)", "Edit(*)"]})
+    settings.setdefault("permissions", {"allow": ["Bash", "Read", "Write", "Edit"]})  # bare names: the CLI deprecates the `(*)` form
     env = settings.setdefault("env", {})
     env.update({
         "ANTHROPIC_BEDROCK_BASE_URL": os.environ.get("ANTHROPIC_BEDROCK_BASE_URL", "http://ai/bedrock"),
@@ -731,6 +731,29 @@ _DEFAULT_SYSTEM_PROMPT = (
 )
 
 
+_CLI_WARNING_PREFIX = "Permission allow rule "   # the CLI prints these on every run; they are never the cause of a failure
+_DNS_HINT = (
+    " (the LLM gateway host does not resolve from the pod: put its fully qualified name in ANTHROPIC_BEDROCK_BASE_URL;"
+    " a short name only resolves where the host's DNS search domain applies)"
+)
+
+
+def _failure_message(exit_code: int, stdout: str, stderr: str) -> str:
+    """Error text for a failed claude run, cause first: Slack shows only the first 500 characters of it.
+
+    The cause is the last real stderr line, else the last stdout line (the CLI reports API errors such as
+    ``API Error: ... (ENOTFOUND)`` on stdout). The CLI's own deprecation warnings are dropped from stderr.
+    """
+    err_lines = [l for l in stderr.splitlines() if l.strip() and not l.startswith(_CLI_WARNING_PREFIX)]
+    out_lines = [l for l in stdout.splitlines() if l.strip()]
+    cause = (err_lines or out_lines or [""])[-1].strip()[:300]
+    hint = _DNS_HINT if "ENOTFOUND" in cause else ""
+    message = f"claude exited with code {exit_code}: {cause}{hint}" if cause else f"claude exited with code {exit_code}."
+    if err_lines:
+        message += "\nStderr:\n" + "\n".join(err_lines)[-1000:]
+    return message + f"\nLast stdout:\n{stdout[-2000:]}"
+
+
 def run_claude(
     prompt: str,
     working_dir: Path,
@@ -979,11 +1002,7 @@ def run_claude(
                 status_json=soft_status,
                 status=soft_status["status"],
             )
-        stderr_hint = f"\nStderr:\n{full_stderr[-1000:]}" if full_stderr.strip() else ""
-        raise RuntimeError(
-            f"claude exited with code {exit_code}.{stderr_hint}\n"
-            f"Last stdout:\n{full_output[-2000:] if len(full_output) > 2000 else full_output}"
-        )
+        raise RuntimeError(_failure_message(exit_code, full_output, full_stderr))
 
     status_json = extract_status_json(full_output)
     status = status_json.get("status", "UNKNOWN")

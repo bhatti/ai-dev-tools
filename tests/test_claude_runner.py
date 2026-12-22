@@ -972,3 +972,50 @@ def test_suite_never_sees_the_real_home():
     assert "pytest" in str(Path.home())
     assert os.environ["HOME"] == str(Path.home())
     assert claude_runner._YGS_INSTALLED is True
+
+
+# --- the failure message must lead with the cause (Slack shows only its first 500 characters) ---------------------
+
+_PERMISSION_WARNINGS = [
+    'Permission allow rule "Read(*)" adds nothing to Read\'s default, which already runs without asking in the working directories.\n',
+    'Permission allow rule "Write(*)" lets Write run without asking only in the working directories.\n',
+    'Permission allow rule "Edit(*)" lets Edit run without asking only in the working directories.\n',
+] * 3
+
+
+@patch("scripts.common.claude_runner.subprocess.Popen")
+def test_failure_message_leads_with_the_cause_not_the_permission_warnings(mock_popen, tmp_path):
+    """The real cause is on stdout; the CLI's harmless warnings on stderr used to fill the 500 characters Slack shows."""
+    mock_popen.return_value = _make_proc(
+        ["API Error: Can't reach the API server — check your internet or DNS (ENOTFOUND)\n"],
+        stderr_lines=_PERMISSION_WARNINGS,
+        returncode=1,
+    )
+    with pytest.raises(RuntimeError) as err:
+        run_claude("prompt", working_dir=tmp_path)
+    assert str(err.value)[:500].count("ENOTFOUND") >= 1
+    assert "Permission allow rule" not in str(err.value)
+    assert str(err.value).startswith("claude exited with code 1: API Error: Can't reach the API server")
+
+
+@patch("scripts.common.claude_runner.subprocess.Popen")
+def test_failure_message_names_a_dns_failure_and_what_to_do(mock_popen, tmp_path):
+    mock_popen.return_value = _make_proc(["API Error: Can't reach the API server — check your internet or DNS (ENOTFOUND)\n"], stderr_lines=[], returncode=1)
+    with pytest.raises(RuntimeError, match="fully qualified"):
+        run_claude("prompt", working_dir=tmp_path)
+
+
+@patch("scripts.common.claude_runner.subprocess.Popen")
+def test_failure_message_keeps_a_real_stderr_error(mock_popen, tmp_path):
+    mock_popen.return_value = _make_proc([], stderr_lines=_PERMISSION_WARNINGS + ["Error: authentication failed\n"], returncode=1)
+    with pytest.raises(RuntimeError) as err:
+        run_claude("prompt", working_dir=tmp_path)
+    assert str(err.value).startswith("claude exited with code 1: Error: authentication failed")
+
+
+def test_pod_settings_use_the_bare_tool_names_the_cli_asks_for(tmp_path):
+    """`Read(*)` etc. made the CLI print a deprecation warning on every run; the bare name allows the same."""
+    from scripts.common.claude_runner import write_bedrock_settings
+    path = tmp_path / ".claude" / "settings.json"
+    write_bedrock_settings(path)
+    assert json.loads(path.read_text())["permissions"]["allow"] == ["Bash", "Read", "Write", "Edit"]

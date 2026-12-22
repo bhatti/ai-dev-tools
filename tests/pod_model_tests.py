@@ -9,6 +9,7 @@ model-override   --model low / AiModel env -> alias resolved, flag beats env
 model-bad-alias  --model <typo>            -> job fails before cloning, message lists the aliases
 skill-cli-config run_skill writes the acli profiles (entrypoint.sh does not run in Formicary)
 model-tiers      implement-style tier export + settings.json written from the JSON
+gateway-dns-failure  claude cannot resolve the gateway host: the error shown in Slack leads with that cause, not the CLI warnings
 """
 
 from __future__ import annotations
@@ -174,7 +175,44 @@ PYEOF
                 return h._fail(result, step, err)
         return h._pass(result, "run_skill creates the acli jira+bitbucket profiles (0600); acli used the bitbucket profile to reach the API")
 
+    def test_gateway_dns_failure(base_env):
+        """The real CLI in a real pod, gateway host that does not resolve (what a short hostname does off the host's DNS search domain)."""
+        result = h.TestResult("gateway-dns-failure")
+        env = {k: v for k, v in base_env.items() if k not in _CLEAR and not k.startswith(("JIRA_", "BITBUCKET_"))}
+        env.update({"WORKSPACE_DIR": "/workspace/gateway_dns", "CLAUDE_CODE_USE_BEDROCK": "1", "CLAUDE_CODE_SKIP_BEDROCK_AUTH": "1",
+                    "ANTHROPIC_BEDROCK_BASE_URL": "http://gateway-does-not-exist.invalid/bedrock"})
+        code = (
+            "import pathlib\n"
+            "from scripts.common import claude_runner as cr\n"
+            "cr._YGS_INSTALLED = True\n"
+            "cr.write_bedrock_settings(pathlib.Path.home() / '.claude' / 'settings.json')\n"
+            "try:\n"
+            "    cr.run_claude('hi', working_dir=pathlib.Path('/tmp'), max_turns=1, process_timeout=420)\n"
+            "    print('NO_ERROR')\n"
+            "except RuntimeError as e:\n"
+            "    print('MESSAGE<<' + str(e)[:500] + '>>')\n"
+        )
+        with h.pod_fixture("gateway-dns-failure") as pod:
+            # The CLI retries the unresolvable host for ~4 minutes (a real job took 4m13s) before it reports ENOTFOUND.
+            step = h.exec_step(pod, "run-claude", "python3 - <<'PY'\n" + code + "PY\n", env, timeout=480)
+            result.steps.append(step)
+            if not step.ok:
+                return h._fail(result, step, f"exit {step.returncode}: {step.stderr[-300:]}")
+            shown = step.stdout.split("MESSAGE<<", 1)[-1]
+            checks = [
+                ("an error was raised", "MESSAGE<<" in step.stdout),
+                ("it leads with the cause", shown.startswith("claude exited with code 1: ")),
+                ("ENOTFOUND is in the first 500 characters", "ENOTFOUND" in shown),
+                ("it names the fix", "fully qualified" in shown),
+                ("the CLI warnings are not in it", "Permission allow rule" not in shown),
+            ]
+            problems = [name for name, ok in checks if not ok]
+            if problems:
+                return h._fail(result, step, f"expected: {problems}; got: {shown[:300]!r}")
+        return h._pass(result, "message leads with the DNS cause and the fix; no CLI warnings in it")
+
     return {
+        "gateway-dns-failure": test_gateway_dns_failure,
         "skill-cli-config": test_cli_config,
         "model-default": test_default,
         "model-override": test_override,
